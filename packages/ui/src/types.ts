@@ -44,12 +44,52 @@ export interface ChatSummary {
   updated_at: string;
 }
 
+export type AttachmentMimeType =
+  | 'image/png'
+  | 'image/jpeg'
+  | 'image/webp'
+  | 'application/pdf'
+  | 'text/plain'
+  | 'text/markdown'
+  | 'text/csv'
+  | 'application/json';
+
+export interface MessageAttachment {
+  name: string;
+  mimeType: string;
+  sizeBytes: number;
+  storagePath?: string;
+}
+
+export interface ComposerAttachment {
+  id: string;
+  name: string;
+  mimeType: AttachmentMimeType;
+  sizeBytes: number;
+  content?: string;
+  file?: File;
+  previewUrl?: string;
+}
+
+export interface ChatAttachmentInput {
+  name: string;
+  mimeType: AttachmentMimeType;
+  storagePath?: string;
+  dataBase64?: string;
+  dataUrl?: string;
+  content?: string;
+  sizeBytes?: number;
+  /** Client-only raw file reference used to upload binary or >256 KB text files to Storage. */
+  file?: File;
+}
+
 export interface ChatMessage {
   id: string;
   chat_id: string;
   user_id: string;
   role: MessageRole;
   content: string;
+  attachments?: MessageAttachment[];
   think_longer: boolean;
   status: MessageStatus;
   error_code: string | null;
@@ -78,6 +118,7 @@ export interface SendMessageInput {
   message?: string;
   thinkLonger: boolean;
   regenerate?: boolean;
+  attachments?: ChatAttachmentInput[];
   signal: AbortSignal;
   onMeta: (meta: {
     chatId: string;
@@ -85,6 +126,7 @@ export interface SendMessageInput {
     assistantMessageId: string;
     thinkLonger: boolean;
     mock: boolean;
+    attachments?: MessageAttachment[];
   }) => void;
   onDelta: (text: string) => void;
   onTitle: (title: { chatId: string; title: string }) => void;

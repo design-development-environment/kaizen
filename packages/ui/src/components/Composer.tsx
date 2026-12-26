@@ -3,6 +3,7 @@ import {
   ArrowUp,
   Clock,
   FileText,
+  Image as ImageIcon,
   Paperclip,
   Plus,
   Sparkles,
@@ -10,15 +11,17 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { RateLimitState } from '../types';
+import {
+  ATTACHMENT_FILE_ACCEPT,
+  MAX_ATTACHMENTS,
+  formatHumanByteSize,
+  isImageAttachmentMime,
+  prepareComposerAttachment,
+} from '../lib/attachments';
+import type { ComposerAttachment, RateLimitState } from '../types';
 import { Squircle } from './Squircle';
 
-export interface ComposerAttachment {
-  id: string;
-  name: string;
-  size: number;
-  content: string;
-}
+export type { ComposerAttachment } from '../types';
 
 export interface ComposerProps {
   value: string;
@@ -26,6 +29,7 @@ export interface ComposerProps {
   onSend: () => void;
   onStop: () => void;
   isStreaming: boolean;
+  isUploading?: boolean;
   isOffline: boolean;
   thinkLonger: boolean;
   onToggleThinkLonger: () => void;
@@ -37,8 +41,6 @@ export interface ComposerProps {
   placeholder?: string;
   autoFocus?: boolean;
 }
-
-const MAX_ATTACHMENT_BYTES = 256 * 1024;
 
 const QUICK_TEMPLATES = [
   {
@@ -61,6 +63,7 @@ export const Composer: React.FC<ComposerProps> = ({
   onSend,
   onStop,
   isStreaming,
+  isUploading = false,
   isOffline,
   thinkLonger,
   onToggleThinkLonger,
@@ -110,8 +113,10 @@ export const Composer: React.FC<ComposerProps> = ({
     };
   }, [menuOpen]);
 
+  const isBusy = isStreaming || isUploading;
   const hasContent = value.trim().length > 0 || attachments.length > 0;
-  const canSend = !isStreaming && !isOffline && !rateLimit && hasContent;
+  const canSend = !isBusy && !isOffline && !rateLimit && hasContent;
+  const atAttachmentLimit = attachments.length >= MAX_ATTACHMENTS;
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -121,25 +126,33 @@ export const Composer: React.FC<ComposerProps> = ({
   };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const files = Array.from(e.target.files ?? []);
     e.target.value = '';
     setAttachError(null);
-    if (!file || !onAddAttachment) return;
+    if (files.length === 0 || !onAddAttachment) return;
 
-    if (file.size > MAX_ATTACHMENT_BYTES) {
-      setAttachError('File is larger than 256 KB. Choose a smaller text, Markdown, or CSV file.');
+    const remainingSlots = Math.max(0, MAX_ATTACHMENTS - attachments.length);
+    if (remainingSlots === 0) {
+      setAttachError(`You can attach up to ${MAX_ATTACHMENTS} files per message.`);
       return;
     }
-    try {
-      const content = await file.text();
-      onAddAttachment({
-        id: `${Date.now()}-${Math.random().toString(16).slice(2, 8)}`,
-        name: file.name,
-        size: file.size,
-        content: content.slice(0, 12000),
-      });
-    } catch {
-      setAttachError('Could not read that file. Please try a plain text, Markdown, or CSV file.');
+
+    const errors: string[] = [];
+    if (files.length > remainingSlots) {
+      errors.push(`Only ${MAX_ATTACHMENTS} files can be attached per message.`);
+    }
+
+    for (const file of files.slice(0, remainingSlots)) {
+      const prepared = await prepareComposerAttachment(file);
+      if (prepared.ok) {
+        onAddAttachment(prepared.attachment);
+      } else {
+        errors.push(prepared.error);
+      }
+    }
+
+    if (errors.length > 0) {
+      setAttachError(errors.join(' '));
     }
   };
 
@@ -164,6 +177,17 @@ export const Composer: React.FC<ComposerProps> = ({
               ? `Rate limit reached — you can send again in ${rateLimit.retryAfterSeconds}s.`
               : rateLimit.message}
           </span>
+        </Squircle>
+      ) : null}
+
+      {isUploading ? (
+        <Squircle
+          cornerRadius={12}
+          className="kz-banner"
+          role="status"
+          aria-live="polite"
+        >
+          <span>Uploading attachments…</span>
         </Squircle>
       ) : null}
 
@@ -193,27 +217,49 @@ export const Composer: React.FC<ComposerProps> = ({
       >
         {attachments.length > 0 ? (
           <div className="kz-attachment-row" aria-label="Attached files">
-            {attachments.map((file) => (
-              <Squircle
-                key={file.id}
-                cornerRadius={10}
-                borderColor="var(--color-border)"
-                className="kz-attachment-chip"
-              >
-                <FileText size={13} aria-hidden="true" />
-                <span className="kz-attachment-name">{file.name}</span>
-                {onRemoveAttachment ? (
-                  <button
-                    type="button"
-                    className="kz-attachment-remove"
-                    aria-label={`Remove ${file.name}`}
-                    onClick={() => onRemoveAttachment(file.id)}
-                  >
-                    <X size={12} />
-                  </button>
-                ) : null}
-              </Squircle>
-            ))}
+            {attachments.map((file) => {
+              const isImg = isImageAttachmentMime(file.mimeType);
+              return (
+                <Squircle
+                  key={file.id}
+                  cornerRadius={10}
+                  borderColor="var(--color-border)"
+                  className="kz-attachment-chip"
+                >
+                  {isImg && file.previewUrl ? (
+                    <img
+                      src={file.previewUrl}
+                      alt={file.name}
+                      className="kz-attachment-thumb"
+                    />
+                  ) : isImg ? (
+                    <ImageIcon size={13} aria-hidden="true" style={{ flexShrink: 0 }} />
+                  ) : (
+                    <FileText size={13} aria-hidden="true" style={{ flexShrink: 0 }} />
+                  )}
+                  <span className="kz-attachment-name" title={file.name}>
+                    {file.name}
+                  </span>
+                  <span className="kz-attachment-size">
+                    {formatHumanByteSize(file.sizeBytes)}
+                  </span>
+                  {onRemoveAttachment ? (
+                    <button
+                      type="button"
+                      className="kz-attachment-remove"
+                      aria-label={`Remove ${file.name}`}
+                      disabled={isUploading}
+                      onClick={() => {
+                        setAttachError(null);
+                        onRemoveAttachment(file.id);
+                      }}
+                    >
+                      <X size={12} />
+                    </button>
+                  ) : null}
+                </Squircle>
+              );
+            })}
           </div>
         ) : null}
 
@@ -224,7 +270,7 @@ export const Composer: React.FC<ComposerProps> = ({
           value={value}
           placeholder={isOffline ? 'Reconnect to message Hoshi…' : placeholder}
           aria-label="Message Hoshi"
-          disabled={isOffline}
+          disabled={isOffline || isUploading}
           maxLength={16000}
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={handleKeyDown}
@@ -243,7 +289,7 @@ export const Composer: React.FC<ComposerProps> = ({
                 aria-label="More options"
                 aria-haspopup="menu"
                 aria-expanded={menuOpen}
-                disabled={isOffline || isStreaming}
+                disabled={isOffline || isBusy}
                 onClick={() => setMenuOpen((prev) => !prev)}
               >
                 <Plus size={18} className="kz-plus-icon" />
@@ -262,13 +308,24 @@ export const Composer: React.FC<ComposerProps> = ({
                       type="button"
                       className="kz-menu-item"
                       role="menuitem"
+                      disabled={atAttachmentLimit}
                       onClick={() => {
                         setMenuOpen(false);
+                        if (atAttachmentLimit) {
+                          setAttachError(
+                            `You can attach up to ${MAX_ATTACHMENTS} files per message.`,
+                          );
+                          return;
+                        }
                         fileInputRef.current?.click();
                       }}
                     >
                       <Paperclip size={15} />
-                      <span>Attach text, MD, or CSV</span>
+                      <span>
+                        {atAttachmentLimit
+                          ? `Limit reached (${MAX_ATTACHMENTS}/${MAX_ATTACHMENTS} files)`
+                          : 'Attach image, PDF, or text'}
+                      </span>
                     </button>
                   ) : null}
                   {QUICK_TEMPLATES.map((tpl) => (
@@ -303,7 +360,9 @@ export const Composer: React.FC<ComposerProps> = ({
               <input
                 ref={fileInputRef}
                 type="file"
-                accept=".txt,.md,.csv,.json,.ts,.tsx,.js,.jsx,.py,.sql,.html,.css,text/plain,text/markdown,text/csv"
+                multiple
+                accept={ATTACHMENT_FILE_ACCEPT}
+                aria-label="Attach files"
                 className="sr-only"
                 aria-hidden="true"
                 tabIndex={-1}
@@ -353,7 +412,8 @@ export const Composer: React.FC<ComposerProps> = ({
               className="kz-send-btn"
               onClick={onSend}
               disabled={!canSend}
-              aria-label="Send message"
+              aria-label={isUploading ? 'Uploading attachments' : 'Send message'}
+              aria-busy={isUploading || undefined}
               title="Send (Enter)"
             >
               <span className="kz-swap-icon" key="send">
@@ -365,7 +425,7 @@ export const Composer: React.FC<ComposerProps> = ({
       </Squircle>
 
       <div className="kz-composer-hint">
-        Enter to send · Shift+Enter for a new line · Hoshi can make mistakes
+        Enter to send · Shift+Enter for a new line · Up to {MAX_ATTACHMENTS} files (10 MB each) · Hoshi can make mistakes
       </div>
     </div>
   );

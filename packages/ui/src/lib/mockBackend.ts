@@ -3,10 +3,18 @@ import type {
   ChatMessage,
   ChatSummary,
   KaizenBackend,
+  MessageAttachment,
   SendMessageInput,
   UserProfile,
   UserSettings,
 } from '../types';
+import {
+  ALLOWED_ATTACHMENT_MIME_TYPES,
+  MAX_ATTACHMENTS,
+  MAX_ATTACHMENT_BYTES,
+  sanitizeAttachmentName,
+  sanitizeTextAttachmentContent,
+} from './attachments';
 import { generateAutoTitle } from './autoTitle';
 import { friendlyErrorMessage } from './errors';
 import { stripReasoningTags } from './sanitize';
@@ -503,11 +511,61 @@ export function createMockBackend(options?: { chunkDelayMs?: number }): KaizenBa
     },
 
     async streamChat(input: SendMessageInput) {
-      const { chatId, message, thinkLonger, regenerate, signal, onMeta, onDelta, onTitle, onDone, onError } = input;
+      const {
+        chatId,
+        message,
+        thinkLonger,
+        regenerate,
+        attachments = [],
+        signal,
+        onMeta,
+        onDelta,
+        onTitle,
+        onDone,
+        onError,
+      } = input;
 
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
         onError({ code: 'OFFLINE', message: friendlyErrorMessage('OFFLINE'), retryable: true });
         return;
+      }
+
+      const persistedAttachments: MessageAttachment[] = [];
+      if (!regenerate && attachments.length > 0) {
+        if (attachments.length > MAX_ATTACHMENTS) {
+          onError({
+            code: 'INVALID_REQUEST',
+            message: friendlyErrorMessage('INVALID_REQUEST'),
+            retryable: false,
+          });
+          return;
+        }
+        for (const att of attachments) {
+          const safeName = sanitizeAttachmentName(att.name);
+          const sizeBytes =
+            att.sizeBytes ??
+            att.file?.size ??
+            (att.content !== undefined ? new TextEncoder().encode(sanitizeTextAttachmentContent(att.content)).byteLength : 0);
+          if (
+            !safeName ||
+            !ALLOWED_ATTACHMENT_MIME_TYPES.has(att.mimeType) ||
+            sizeBytes < 0 ||
+            sizeBytes > MAX_ATTACHMENT_BYTES
+          ) {
+            onError({
+              code: 'INVALID_REQUEST',
+              message: friendlyErrorMessage('INVALID_REQUEST'),
+              retryable: false,
+            });
+            return;
+          }
+          persistedAttachments.push({
+            name: safeName,
+            mimeType: att.mimeType,
+            sizeBytes,
+            ...(att.storagePath ? { storagePath: att.storagePath } : {}),
+          });
+        }
       }
 
       const db = loadDb();
@@ -523,13 +581,14 @@ export function createMockBackend(options?: { chunkDelayMs?: number }): KaizenBa
       const nowIso = new Date().toISOString();
       let activeChatId = chatId;
       let isFirstTurn = false;
-      let promptText = (message ?? '').trim();
+      const rawPrompt = (message ?? '').trim();
+      let promptText = rawPrompt || (persistedAttachments.length > 0 ? 'Please review the attached file(s).' : '');
 
       if (!regenerate && !promptText) {
         onError({ code: 'INVALID_REQUEST', message: friendlyErrorMessage('INVALID_REQUEST'), retryable: false });
         return;
       }
-      if (promptText.length > 16000) {
+      if (rawPrompt.length > 16000) {
         onError({ code: 'INVALID_REQUEST', message: friendlyErrorMessage('INVALID_REQUEST'), retryable: false });
         return;
       }
@@ -585,6 +644,7 @@ export function createMockBackend(options?: { chunkDelayMs?: number }): KaizenBa
           user_id: user.profile.id,
           role: 'user',
           content: promptText,
+          attachments: persistedAttachments,
           think_longer: thinkLonger,
           status: 'complete',
           error_code: null,
@@ -615,10 +675,15 @@ export function createMockBackend(options?: { chunkDelayMs?: number }): KaizenBa
         assistantMessageId,
         thinkLonger,
         mock: true,
+        ...(persistedAttachments.length > 0 ? { attachments: persistedAttachments } : {}),
       });
 
+      const attachmentHint =
+        persistedAttachments.length > 0
+          ? ` (${persistedAttachments.map((a) => a.name).join(', ')})`
+          : '';
       const fullReply = stripReasoningTags(
-        buildMockHoshiReply(promptText, thinkLonger, user.profile.display_name),
+        buildMockHoshiReply(`${promptText}${attachmentHint}`, thinkLonger, user.profile.display_name),
       );
       const chunks = chunkText(fullReply);
       let accumulated = '';
