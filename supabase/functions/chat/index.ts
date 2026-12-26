@@ -1,11 +1,13 @@
 import { buildCorsHeaders } from "../_shared/cors.ts";
 import { jsonErrorResponse, requireAuthenticatedUser } from "../_shared/auth.ts";
+import { reportEdgeError } from "../_shared/sentry.ts";
 import {
   buildHoshiSystemPrompt,
   buildMockReplyMarkdown,
   buildNvidiaChatPayload,
   buildNvidiaTitlePayload,
   fallbackChatTitle,
+  formatValidatedAttachments,
   isValidUuid,
   MAX_MESSAGE_CHARS,
   NVIDIA_CANONICAL_MODEL,
@@ -13,6 +15,7 @@ import {
   selectContextMessages,
   splitTextIntoStreamChunks,
   ThinkTagStripper,
+  type ChatAttachmentInput,
   type ContextMessage,
   type ErrorCode,
 } from "../_shared/hoshi.ts";
@@ -23,6 +26,7 @@ interface ChatRequestBody {
   thinkLonger?: boolean;
   regenerate?: boolean;
   clientRequestId?: string;
+  attachments?: ChatAttachmentInput[];
 }
 
 interface RateLimitResult {
@@ -186,7 +190,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
 
   let trimmedMessage = "";
   if (!regenerate) {
-    if (typeof body.message !== "string") {
+    if (body.message !== undefined && typeof body.message !== "string") {
       return jsonErrorResponse(
         400,
         "INVALID_REQUEST",
@@ -194,8 +198,8 @@ Deno.serve(async (req: Request): Promise<Response> => {
         corsHeaders,
       );
     }
-    trimmedMessage = body.message.trim();
-    if (trimmedMessage.length === 0 || trimmedMessage.length > MAX_MESSAGE_CHARS) {
+    const attachmentsResult = formatValidatedAttachments(body.attachments);
+    if (!attachmentsResult.ok) {
       return jsonErrorResponse(
         400,
         "INVALID_REQUEST",
@@ -203,6 +207,25 @@ Deno.serve(async (req: Request): Promise<Response> => {
         corsHeaders,
       );
     }
+    const rawText = (body.message ?? "").trim();
+    if (!rawText && !attachmentsResult.text) {
+      return jsonErrorResponse(
+        400,
+        "INVALID_REQUEST",
+        "Message couldn't be sent. Check the text and try again.",
+        corsHeaders,
+      );
+    }
+    const combined = (rawText || "Please review the attached file(s).") + attachmentsResult.text;
+    if (combined.length > MAX_MESSAGE_CHARS) {
+      return jsonErrorResponse(
+        400,
+        "INVALID_REQUEST",
+        "Message couldn't be sent. Check the text and try again.",
+        corsHeaders,
+      );
+    }
+    trimmedMessage = combined;
   }
 
   // 3. Validate provider configuration, chat ownership, and regenerate target BEFORE consuming rate limit (L6)
@@ -637,6 +660,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
           : "Hoshi ran into a hiccup. Please try again.";
 
         console.error("Chat stream failure:", code);
+        scheduleBackground(reportEdgeError({ functionName: "chat", code, status: 500 }));
         await persistAssistantMessage("error", code);
         safeEnqueue(
           formatSseEvent("error", {

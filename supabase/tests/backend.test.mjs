@@ -1,5 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { buildCorsHeaders, parseAllowedOrigins } from "../functions/_shared/cors.ts";
 import {
@@ -10,6 +13,7 @@ import {
   consumeFixedWindowToken,
   escapeXmlDelimiters,
   fallbackChatTitle,
+  formatValidatedAttachments,
   isValidUuid,
   NVIDIA_CANONICAL_MODEL,
   selectContextMessages,
@@ -93,11 +97,46 @@ test("consumeFixedWindowToken enforces per-window limit and resets after window 
   assert.equal(escapeXmlDelimiters("<a>&b</a>"), "&lt;a&gt;&amp;b&lt;/a&gt;");
 });
 
-test("buildHoshiSystemPrompt includes display name and trimmed custom instructions", () => {
+test("buildHoshiSystemPrompt enforces v2 model secrecy and includes display name/preferences", () => {
   const prompt = buildHoshiSystemPrompt("Anshul", "Prefer concise TypeScript examples.");
-  assert.match(prompt, /You are Hoshi/);
+  assert.match(prompt, /You are Hoshi, Kaizen's assistant/);
   assert.match(prompt, /user's name is Anshul/);
   assert.match(prompt, /Prefer concise TypeScript examples\./);
+  assert.equal(/nvidia|nemotron/i.test(prompt), false);
+});
+
+test("formatValidatedAttachments validates and formats optional text attachments", () => {
+  assert.deepEqual(formatValidatedAttachments(undefined), { ok: true, text: "" });
+  assert.deepEqual(formatValidatedAttachments("not-an-array"), { ok: false });
+  const tooMany = Array.from({ length: 6 }, (_, i) => ({
+    name: `f${i}.txt`,
+    mimeType: "text/plain",
+    content: "hi",
+  }));
+  assert.deepEqual(formatValidatedAttachments(tooMany), { ok: false });
+
+  const valid = formatValidatedAttachments([
+    { name: "notes.md\n", mimeType: "text/markdown", content: "Hello world" },
+  ]);
+  assert.equal(valid.ok, true);
+  if (valid.ok) {
+    assert.match(valid.text, /Attached file: notes\.md/);
+    assert.match(valid.text, /Hello world/);
+  }
+});
+
+test("v2 additive migration has no destructive statements and enables RLS on all new tables", () => {
+  const dir = path.dirname(fileURLToPath(import.meta.url));
+  const sql = fs.readFileSync(
+    path.resolve(dir, "../migrations/202612270001_kaizen_v2_additive.sql"),
+    "utf8",
+  );
+  assert.equal(/\bdrop\s+table\b/i.test(sql), false);
+  assert.equal(/\bdrop\s+column\b/i.test(sql), false);
+  assert.equal(/\btruncate\b/i.test(sql), false);
+  for (const tbl of ["projects", "message_feedback", "memories", "saved_prompts", "shared_chats"]) {
+    assert.match(sql, new RegExp(`alter table public\\.${tbl} enable row level security`, "i"));
+  }
 });
 
 test("selectContextMessages skips error/empty messages and caps total chars", () => {
