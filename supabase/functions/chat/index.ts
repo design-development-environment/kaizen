@@ -6,18 +6,35 @@ import {
   buildMockReplyMarkdown,
   buildNvidiaChatPayload,
   buildNvidiaTitlePayload,
+  CHAT_ATTACHMENTS_BUCKET,
+  encodeBase64,
+  extractPdfText,
   fallbackChatTitle,
-  formatValidatedAttachments,
+  formatAttachmentPromptBlock,
+  formatHumanByteSize,
+  isImageAttachmentMime,
+  isPdfAttachmentMime,
+  isTextAttachmentMime,
+  isValidUserStoragePath,
   isValidUuid,
+  MAX_ATTACHMENT_BYTES,
+  MAX_INLINE_IMAGE_DATA_URL_BYTES,
   MAX_MESSAGE_CHARS,
+  MAX_PERSISTED_MESSAGE_CHARS,
   NVIDIA_CANONICAL_MODEL,
   NVIDIA_CHAT_COMPLETIONS_URL,
+  parseAndValidateAttachments,
   selectContextMessages,
   splitTextIntoStreamChunks,
   ThinkTagStripper,
+  toSafeStorageFileName,
+  verifyAttachmentMagicBytes,
   type ChatAttachmentInput,
+  type ChatMessageContentPart,
   type ContextMessage,
   type ErrorCode,
+  type PersistedAttachmentMeta,
+  type ValidatedAttachmentItem,
 } from "../_shared/hoshi.ts";
 
 interface ChatRequestBody {
@@ -188,7 +205,8 @@ Deno.serve(async (req: Request): Promise<Response> => {
     );
   }
 
-  let trimmedMessage = "";
+  let rawUserText = "";
+  let validatedAttachments: ValidatedAttachmentItem[] = [];
   if (!regenerate) {
     if (body.message !== undefined && typeof body.message !== "string") {
       return jsonErrorResponse(
@@ -198,7 +216,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
         corsHeaders,
       );
     }
-    const attachmentsResult = formatValidatedAttachments(body.attachments);
+    const attachmentsResult = parseAndValidateAttachments(body.attachments);
     if (!attachmentsResult.ok) {
       return jsonErrorResponse(
         400,
@@ -207,8 +225,8 @@ Deno.serve(async (req: Request): Promise<Response> => {
         corsHeaders,
       );
     }
-    const rawText = (body.message ?? "").trim();
-    if (!rawText && !attachmentsResult.text) {
+    rawUserText = (body.message ?? "").trim();
+    if (rawUserText.length > MAX_MESSAGE_CHARS) {
       return jsonErrorResponse(
         400,
         "INVALID_REQUEST",
@@ -216,8 +234,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
         corsHeaders,
       );
     }
-    const combined = (rawText || "Please review the attached file(s).") + attachmentsResult.text;
-    if (combined.length > MAX_MESSAGE_CHARS) {
+    if (!rawUserText && attachmentsResult.items.length === 0) {
       return jsonErrorResponse(
         400,
         "INVALID_REQUEST",
@@ -225,10 +242,10 @@ Deno.serve(async (req: Request): Promise<Response> => {
         corsHeaders,
       );
     }
-    trimmedMessage = combined;
+    validatedAttachments = attachmentsResult.items;
   }
 
-  // 3. Validate provider configuration, chat ownership, and regenerate target BEFORE consuming rate limit (L6)
+  // 3. Validate provider configuration, chat ownership, attachments, and regenerate target BEFORE consuming rate limit (L6)
   const nvidiaApiKey = Deno.env.get("NVIDIA_API_KEY")?.trim() ?? "";
   const rawProvider = Deno.env.get("CHAT_PROVIDER")?.trim().toLowerCase();
   const chatProvider = rawProvider || (nvidiaApiKey ? "nvidia" : "mock");
@@ -247,7 +264,12 @@ Deno.serve(async (req: Request): Promise<Response> => {
 
   let chatId: string | null = null;
   let chatTitleIsAuto = true;
-  let regenerateLastUser: { id: string; content: string; created_at: string } | null = null;
+  let regenerateLastUser: {
+    id: string;
+    content: string;
+    created_at: string;
+    attachments?: PersistedAttachmentMeta[] | null;
+  } | null = null;
 
   if (hasChatId) {
     chatId = body.chatId as string;
@@ -270,7 +292,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
     if (regenerate) {
       const { data: lastUserMsgs, error: lastUserErr } = await userClient
         .from("messages")
-        .select("id, content, created_at")
+        .select("id, content, created_at, attachments")
         .eq("chat_id", chatId)
         .eq("role", "user")
         .order("created_at", { ascending: false })
@@ -285,7 +307,181 @@ Deno.serve(async (req: Request): Promise<Response> => {
           corsHeaders,
         );
       }
-      regenerateLastUser = lastUser;
+      regenerateLastUser = lastUser as typeof regenerateLastUser;
+    }
+  }
+
+  let trimmedMessage = "";
+  const persistedAttachments: PersistedAttachmentMeta[] = [];
+  const latestImageParts: ChatMessageContentPart[] = [];
+
+  if (!regenerate) {
+    const attachmentBlocks: string[] = [];
+
+    for (const att of validatedAttachments) {
+      let bytes = att.bytes;
+      let resolvedStoragePath = att.storagePath;
+
+      if (resolvedStoragePath) {
+        if (!isValidUserStoragePath(resolvedStoragePath, user.id)) {
+          return jsonErrorResponse(
+            400,
+            "INVALID_REQUEST",
+            "Message couldn't be sent. Check the text and try again.",
+            corsHeaders,
+          );
+        }
+        const { data: blob, error: dlErr } = await userClient.storage
+          .from(CHAT_ATTACHMENTS_BUCKET)
+          .download(resolvedStoragePath);
+        if (dlErr || !blob) {
+          return jsonErrorResponse(
+            400,
+            "INVALID_REQUEST",
+            "Attached file could not be loaded. Please upload it again.",
+            corsHeaders,
+          );
+        }
+        bytes = new Uint8Array(await blob.arrayBuffer());
+        if (
+          bytes.byteLength === 0 ||
+          bytes.byteLength > MAX_ATTACHMENT_BYTES ||
+          !verifyAttachmentMagicBytes(bytes, att.mimeType)
+        ) {
+          return jsonErrorResponse(
+            400,
+            "INVALID_REQUEST",
+            "Attached file is invalid or exceeds the 10 MB limit.",
+            corsHeaders,
+          );
+        }
+      }
+
+      if (isImageAttachmentMime(att.mimeType)) {
+        if (!bytes) {
+          return jsonErrorResponse(
+            400,
+            "INVALID_REQUEST",
+            "Message couldn't be sent. Check the text and try again.",
+            corsHeaders,
+          );
+        }
+        if (!useMock) {
+          if (!resolvedStoragePath && bytes.byteLength > MAX_INLINE_IMAGE_DATA_URL_BYTES) {
+            const uploadPath = `${user.id}/${crypto.randomUUID()}-${toSafeStorageFileName(att.name)}`;
+            const { error: upErr } = await userClient.storage
+              .from(CHAT_ATTACHMENTS_BUCKET)
+              .upload(uploadPath, bytes, {
+                contentType: att.mimeType,
+                upsert: false,
+              });
+            if (upErr) {
+              return jsonErrorResponse(
+                500,
+                "INTERNAL_ERROR",
+                "Could not store image attachment. Please try again.",
+                corsHeaders,
+              );
+            }
+            resolvedStoragePath = uploadPath;
+          }
+
+          if (resolvedStoragePath) {
+            const { data: signedData, error: signErr } = await adminClient.storage
+              .from(CHAT_ATTACHMENTS_BUCKET)
+              .createSignedUrl(resolvedStoragePath, 180);
+            if (signErr || !signedData?.signedUrl) {
+              return jsonErrorResponse(
+                500,
+                "INTERNAL_ERROR",
+                "Could not prepare image attachment. Please try again.",
+                corsHeaders,
+              );
+            }
+            latestImageParts.push({
+              type: "image_url",
+              image_url: { url: signedData.signedUrl },
+            });
+          } else {
+            latestImageParts.push({
+              type: "image_url",
+              image_url: { url: `data:${att.mimeType};base64,${encodeBase64(bytes)}` },
+            });
+          }
+        }
+
+        persistedAttachments.push({
+          name: att.name,
+          mimeType: att.mimeType,
+          sizeBytes: bytes.byteLength,
+          ...(resolvedStoragePath ? { storagePath: resolvedStoragePath } : {}),
+        });
+        attachmentBlocks.push(
+          `\n\n---\nAttached image: ${att.name} (${att.mimeType}, ${formatHumanByteSize(bytes.byteLength)})`,
+        );
+      } else if (isPdfAttachmentMime(att.mimeType)) {
+        if (!bytes) {
+          return jsonErrorResponse(
+            400,
+            "INVALID_REQUEST",
+            "Message couldn't be sent. Check the text and try again.",
+            corsHeaders,
+          );
+        }
+        const extractedText = await extractPdfText(bytes);
+        persistedAttachments.push({
+          name: att.name,
+          mimeType: att.mimeType,
+          sizeBytes: bytes.byteLength,
+          ...(resolvedStoragePath ? { storagePath: resolvedStoragePath } : {}),
+        });
+        if (extractedText) {
+          attachmentBlocks.push(formatAttachmentPromptBlock(att.name, att.mimeType, extractedText));
+        } else {
+          attachmentBlocks.push(
+            `\n\n---\nAttached file: ${att.name} (${att.mimeType}, ${formatHumanByteSize(bytes.byteLength)})\n[PDF accepted; no embedded text layer found]`,
+          );
+        }
+      } else if (isTextAttachmentMime(att.mimeType)) {
+        const textContent =
+          att.textContent ??
+          (bytes
+            ? new TextDecoder("utf-8", { fatal: false }).decode(bytes).replace(/\u0000/g, "")
+            : "");
+        const byteSize =
+          att.sizeBytes ?? bytes?.byteLength ?? new TextEncoder().encode(textContent).byteLength;
+        if (!textContent.trim()) continue;
+        persistedAttachments.push({
+          name: att.name,
+          mimeType: att.mimeType,
+          sizeBytes: byteSize,
+          ...(resolvedStoragePath ? { storagePath: resolvedStoragePath } : {}),
+        });
+        attachmentBlocks.push(formatAttachmentPromptBlock(att.name, att.mimeType, textContent));
+      }
+    }
+
+    const baseText = rawUserText || "Please review the attached file(s).";
+    trimmedMessage = `${baseText}${attachmentBlocks.join("")}`.slice(0, MAX_PERSISTED_MESSAGE_CHARS);
+  } else if (!useMock && Array.isArray(regenerateLastUser?.attachments)) {
+    for (const meta of regenerateLastUser.attachments) {
+      if (
+        meta &&
+        typeof meta.storagePath === "string" &&
+        typeof meta.mimeType === "string" &&
+        isImageAttachmentMime(meta.mimeType) &&
+        isValidUserStoragePath(meta.storagePath, user.id)
+      ) {
+        const { data: signedData } = await adminClient.storage
+          .from(CHAT_ATTACHMENTS_BUCKET)
+          .createSignedUrl(meta.storagePath, 180);
+        if (signedData?.signedUrl) {
+          latestImageParts.push({
+            type: "image_url",
+            image_url: { url: signedData.signedUrl },
+          });
+        }
+      }
     }
   }
 
@@ -372,6 +568,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
         user_id: user.id,
         role: "user",
         content: trimmedMessage,
+        attachments: persistedAttachments,
         think_longer: thinkLonger,
         status: "complete",
       })
@@ -443,6 +640,22 @@ Deno.serve(async (req: Request): Promise<Response> => {
   const customInstructions = settingsRes.data?.custom_instructions ?? null;
   const allRows = (historyRes.data ?? []) as ContextMessage[];
   const contextMessages = selectContextMessages(allRows);
+  const nvidiaMessages: Array<{
+    role: "user" | "assistant";
+    content: string | ChatMessageContentPart[];
+  }> = contextMessages.map((msg, idx) => {
+    if (
+      latestImageParts.length > 0 &&
+      idx === contextMessages.length - 1 &&
+      msg.role === "user"
+    ) {
+      return {
+        role: "user",
+        content: [{ type: "text", text: msg.content }, ...latestImageParts],
+      };
+    }
+    return msg;
+  });
   const userTurnCount = allRows.filter((m) => m.role === "user").length;
   const shouldAutoTitle = chatTitleIsAuto && userTurnCount <= 1;
 
@@ -535,7 +748,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
               body: JSON.stringify(
                 buildNvidiaChatPayload({
                   systemPrompt,
-                  messages: contextMessages,
+                  messages: nvidiaMessages,
                   thinkLonger,
                 }),
               ),

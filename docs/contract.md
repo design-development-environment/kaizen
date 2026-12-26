@@ -108,14 +108,14 @@ API functions (Edge Functions: chat, delete-account, [v2 additive endpoints])
 - **Working actions in M3:**
   - Auto-growing textarea (`max-height: 200px`), `Enter` sends, `Shift+Enter` newline
   - `+` menu popover growing from trigger (Motion #5):
-    - **Attach text / Markdown / CSV file** (reads file client-side, displays removable chip, appends safely as quoted context on send; max 256 KB per file)
+    - **Attach file (text, Markdown, CSV, JSON, PNG, JPG, WebP, or PDF)** (up to 5 files per message, max **10 MiB / 10,485,760 bytes** per file; 120-char sanitized names; binary images and PDFs upload via private `chat-attachments` Storage bucket)
     - **Quick prompt templates** (inserts reusable prompt into composer)
     - **Clear draft** (when non-empty)
   - `Think longer` switch (`role="switch"`, `aria-checked`)
   - Send / Stop button with icon swap & subtle blur transition (Motion #6)
   - Rate-limit notice in plain words + countdown seconds
   - Offline banner & disabled input
-- **Hidden until keys / backend support:** Web search toggle, cloud voice conversation, PDF binary OCR upload.
+- **Hidden until keys / backend support:** Web search toggle, cloud voice conversation.
 
 ### 4.5 `SettingsDialog`
 - **Data needed:** `user: UserProfile`, `settings: UserSettings`, `open`.
@@ -151,6 +151,10 @@ All columns nullable or defaulted; all new tables have RLS enabled with `(select
   - `id uuid PK`, `user_id uuid NOT NULL`, `title text`, `body text`, `created_at timestamptz`, `updated_at timestamptz`.
 - **New table `public.shared_chats` (Wave D):**
   - `id uuid PK`, `chat_id uuid NOT NULL REFERENCES public.chats(id) ON DELETE CASCADE`, `user_id uuid NOT NULL`, `token text UNIQUE NOT NULL`, `revoked_at timestamptz NULL`, `created_at timestamptz`.
+- **Additive column on `public.messages` & Private Storage (`chat-attachments`):**
+  - `public.messages.attachments jsonb NOT NULL DEFAULT '[]'::jsonb` (sanitized attachment metadata).
+  - Private bucket `chat-attachments` (`public = false`, `file_size_limit = 10485760` bytes / 10 MiB, `allowed_mime_types`: `image/png`, `image/jpeg`, `image/webp`, `application/pdf`, `text/plain`, `text/markdown`, `text/csv`, `application/json`).
+  - Storage RLS on `storage.objects` scoped to `bucket_id = 'chat-attachments'` and `(storage.foldername(name))[1] = (select auth.uid())::text`.
 
 > **Frontend compatibility guarantee:** Until Core deploys the additive v2 migration, `apps/web` queries **only** existing v0.1 columns on `profiles`, `settings`, `chats`, and `messages`. New M3 client affordances (pin, projects, feedback) persist locally per `user.id` and cleanly promote to server sync once confirmed.
 
@@ -172,10 +176,14 @@ All columns nullable or defaulted; all new tables have RLS enabled with `(select
     thinkLonger?: boolean;       // false = standard, true = deeper reasoning
     regenerate?: boolean;        // re-run last user turn in chatId
     clientRequestId?: string;
-    attachments?: Array<{        // optional v2 text attachments (read client-side in M3)
+    attachments?: Array<{        // optional v2 attachments (max 5 files, 10 MiB/file, 120-char CRLF/null-stripped names)
       name: string;
-      mimeType: string;
-      content: string;           // truncated / validated server-side
+      mimeType: string;          // image/png, image/jpeg (or image/jpg), image/webp, application/pdf, text/plain, text/markdown, text/csv, application/json
+      storagePath?: string;      // private chat-attachments path: <user_id>/<object>
+      dataBase64?: string;       // inline base64 payload (up to 10 MiB decoded)
+      dataUrl?: string;          // data:<mime>;base64,... payload (up to 10 MiB decoded)
+      content?: string;          // inline UTF-8 text payload (up to 10 MiB)
+      sizeBytes?: number;        // validated <= 10,485,760 bytes
     }>;
   }
   ```

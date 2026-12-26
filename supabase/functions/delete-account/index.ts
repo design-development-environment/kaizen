@@ -1,6 +1,6 @@
 import { buildCorsHeaders } from "../_shared/cors.ts";
 import { jsonErrorResponse, requireAuthenticatedUser } from "../_shared/auth.ts";
-import { consumeFixedWindowToken } from "../_shared/hoshi.ts";
+import { CHAT_ATTACHMENTS_BUCKET, consumeFixedWindowToken } from "../_shared/hoshi.ts";
 
 interface DeleteAccountRateLimitResult {
   allowed: boolean;
@@ -122,6 +122,19 @@ Deno.serve(async (req: Request): Promise<Response> => {
         "X-RateLimit-Remaining-Minute": String(userRate.remaining_minute ?? 0),
       },
     );
+  }
+
+  // Clean up any user-owned attachment objects before deleting the auth user.
+  try {
+    const { data: listed } = await adminClient.storage
+      .from(CHAT_ATTACHMENTS_BUCKET)
+      .list(user.id, { limit: 100 });
+    if (listed && listed.length > 0) {
+      const paths = listed.map((item) => `${user.id}/${item.name}`);
+      await adminClient.storage.from(CHAT_ATTACHMENTS_BUCKET).remove(paths);
+    }
+  } catch (cleanupErr) {
+    console.warn("Storage cleanup before deleteUser failed:", cleanupErr);
   }
 
   // Always delete ONLY the authenticated caller (ignore any supplied body userId).

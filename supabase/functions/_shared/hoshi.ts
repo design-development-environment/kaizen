@@ -166,9 +166,16 @@ function trailingPrefixLength(text: string, tag: string): number {
   return 0;
 }
 
+export type ChatMessageContentPart =
+  | { type: "text"; text: string }
+  | { type: "image_url"; image_url: { url: string } };
+
 export function buildNvidiaChatPayload(params: {
   systemPrompt: string;
-  messages: Array<{ role: "user" | "assistant"; content: string }>;
+  messages: Array<{
+    role: "user" | "assistant";
+    content: string | ChatMessageContentPart[];
+  }>;
   thinkLonger: boolean;
 }): Record<string, unknown> {
   return {
@@ -320,46 +327,619 @@ export function buildMockReplyMarkdown(
 export interface ChatAttachmentInput {
   name: string;
   mimeType: string;
-  content: string;
+  content?: string;
+  storagePath?: string;
+  dataBase64?: string;
+  dataUrl?: string;
+  sizeBytes?: number;
 }
 
-const MAX_ATTACHMENTS = 5;
-const MAX_ATTACHMENT_NAME_CHARS = 120;
-const MAX_ATTACHMENT_CONTENT_CHARS = 8_000;
+export interface ValidatedAttachmentItem {
+  name: string;
+  mimeType: string;
+  storagePath?: string;
+  bytes?: Uint8Array;
+  textContent?: string;
+  sizeBytes?: number;
+}
+
+export interface PersistedAttachmentMeta {
+  name: string;
+  mimeType: string;
+  sizeBytes: number;
+  storagePath?: string;
+}
+
+export const MAX_ATTACHMENTS = 5;
+export const MAX_ATTACHMENT_NAME_CHARS = 120;
+export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024; // 10 MiB (10,485,760 bytes)
+export const MAX_ATTACHMENT_PROMPT_CHARS = 24_000;
+export const MAX_PERSISTED_MESSAGE_CHARS = 95_000;
+export const MAX_INLINE_IMAGE_DATA_URL_BYTES = 140_000;
+export const CHAT_ATTACHMENTS_BUCKET = "chat-attachments";
+
+export const ALLOWED_ATTACHMENT_MIME_TYPES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "application/pdf",
+  "text/plain",
+  "text/markdown",
+  "text/csv",
+  "application/json",
+]);
+
+export function normalizeAttachmentMimeType(raw: string): string {
+  const base = raw.trim().toLowerCase().split(";")[0]?.trim() ?? "";
+  if (base === "image/jpg") return "image/jpeg";
+  if (base === "text/x-markdown") return "text/markdown";
+  return base;
+}
+
+export function isImageAttachmentMime(mime: string): boolean {
+  return mime === "image/png" || mime === "image/jpeg" || mime === "image/webp";
+}
+
+export function isPdfAttachmentMime(mime: string): boolean {
+  return mime === "application/pdf";
+}
+
+export function isTextAttachmentMime(mime: string): boolean {
+  return (
+    mime === "text/plain" ||
+    mime === "text/markdown" ||
+    mime === "text/csv" ||
+    mime === "application/json"
+  );
+}
+
+/**
+ * Strips null bytes and replaces CRLF/control characters with spaces, capped at 120 chars.
+ */
+export function sanitizeAttachmentName(raw: string): string {
+  return raw
+    .replace(/\u0000/g, "")
+    .replace(/[\r\n\u0001-\u001f\u007f]+/g, " ")
+    .trim()
+    .slice(0, MAX_ATTACHMENT_NAME_CHARS);
+}
+
+export function toSafeStorageFileName(name: string): string {
+  const cleaned = sanitizeAttachmentName(name)
+    .replace(/[^A-Za-z0-9._-]+/g, "_")
+    .replace(/\.{2,}/g, ".")
+    .replace(/^[._-]+|[._-]+$/g, "");
+  return (cleaned || "attachment").slice(0, 80);
+}
+
+export function isValidUserStoragePath(path: string, expectedUserId?: string): boolean {
+  if (
+    !path ||
+    path.length > 320 ||
+    path.startsWith("/") ||
+    path.includes("\\") ||
+    path.includes("..") ||
+    path.includes("?") ||
+    path.includes("#") ||
+    /[\r\n\u0000-\u001f\u007f\s]/.test(path)
+  ) {
+    return false;
+  }
+  const segments = path.split("/");
+  if (segments.length < 2 || segments.some((s) => s.length === 0 || s === ".")) {
+    return false;
+  }
+  const ownerFolder = segments[0];
+  if (!isValidUuid(ownerFolder)) {
+    return false;
+  }
+  if (expectedUserId && ownerFolder.toLowerCase() !== expectedUserId.toLowerCase()) {
+    return false;
+  }
+  return true;
+}
+
+export function verifyAttachmentMagicBytes(bytes: Uint8Array, mimeType: string): boolean {
+  if (bytes.byteLength === 0) return false;
+  if (mimeType === "image/png") {
+    return (
+      bytes.byteLength >= 8 &&
+      bytes[0] === 0x89 &&
+      bytes[1] === 0x50 &&
+      bytes[2] === 0x4e &&
+      bytes[3] === 0x47 &&
+      bytes[4] === 0x0d &&
+      bytes[5] === 0x0a &&
+      bytes[6] === 0x1a &&
+      bytes[7] === 0x0a
+    );
+  }
+  if (mimeType === "image/jpeg") {
+    return (
+      bytes.byteLength >= 3 &&
+      bytes[0] === 0xff &&
+      bytes[1] === 0xd8 &&
+      bytes[2] === 0xff
+    );
+  }
+  if (mimeType === "image/webp") {
+    return (
+      bytes.byteLength >= 12 &&
+      bytes[0] === 0x52 &&
+      bytes[1] === 0x49 &&
+      bytes[2] === 0x46 &&
+      bytes[3] === 0x46 &&
+      bytes[8] === 0x57 &&
+      bytes[9] === 0x45 &&
+      bytes[10] === 0x42 &&
+      bytes[11] === 0x50
+    );
+  }
+  if (mimeType === "application/pdf") {
+    const scanLimit = Math.min(bytes.byteLength, 1024);
+    for (let i = 0; i <= scanLimit - 5; i += 1) {
+      if (
+        bytes[i] === 0x25 &&
+        bytes[i + 1] === 0x50 &&
+        bytes[i + 2] === 0x44 &&
+        bytes[i + 3] === 0x46 &&
+        bytes[i + 4] === 0x2d
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+  return isTextAttachmentMime(mimeType);
+}
+
+export function encodeBase64(bytes: Uint8Array): string {
+  const chunkSize = 0x8000;
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.byteLength; i += chunkSize) {
+    const slice = bytes.subarray(i, i + chunkSize);
+    parts.push(String.fromCharCode(...slice));
+  }
+  return btoa(parts.join(""));
+}
+
+export function decodeBase64Strict(
+  raw: string,
+  maxBytes = MAX_ATTACHMENT_BYTES,
+): Uint8Array | null {
+  const clean = raw.replace(/\s+/g, "");
+  if (!clean || clean.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(clean)) {
+    return null;
+  }
+  const padding = clean.endsWith("==") ? 2 : clean.endsWith("=") ? 1 : 0;
+  const estimatedBytes = (clean.length / 4) * 3 - padding;
+  if (estimatedBytes <= 0 || estimatedBytes > maxBytes) {
+    return null;
+  }
+  try {
+    const binary = atob(clean);
+    if (binary.length === 0 || binary.length > maxBytes) {
+      return null;
+    }
+    const out = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      out[i] = binary.charCodeAt(i);
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+export function parseDataUrl(
+  raw: string,
+): { mimeType: string; base64: string } | null {
+  const match = /^data:([^;,]+);base64,([A-Za-z0-9+/=\s]+)$/i.exec(raw.trim());
+  if (!match) return null;
+  return {
+    mimeType: normalizeAttachmentMimeType(match[1]),
+    base64: match[2],
+  };
+}
+
+function unescapePdfLiteral(raw: string): string {
+  let out = "";
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (ch !== "\\") {
+      out += ch;
+      continue;
+    }
+    i += 1;
+    if (i >= raw.length) break;
+    const esc = raw[i];
+    if (esc === "n") out += "\n";
+    else if (esc === "r") out += "\r";
+    else if (esc === "t") out += "\t";
+    else if (esc === "b") out += "\b";
+    else if (esc === "f") out += "\f";
+    else if (esc === "(" || esc === ")" || esc === "\\") out += esc;
+    else if (esc === "\r") {
+      if (raw[i + 1] === "\n") i += 1;
+    } else if (esc === "\n") {
+      // Line continuation inside literal string
+    } else if (esc >= "0" && esc <= "7") {
+      let oct = esc;
+      for (let k = 0; k < 2 && i + 1 < raw.length; k += 1) {
+        const next = raw[i + 1];
+        if (next >= "0" && next <= "7") {
+          oct += next;
+          i += 1;
+        } else {
+          break;
+        }
+      }
+      const code = Number.parseInt(oct, 8);
+      if (code > 0) out += String.fromCharCode(code);
+    } else {
+      out += esc;
+    }
+  }
+  return out;
+}
+
+function decodePdfHexString(hexRaw: string): string {
+  const clean = hexRaw.replace(/\s+/g, "");
+  if (!clean) return "";
+  const padded = clean.length % 2 === 1 ? `${clean}0` : clean;
+  const bytes = new Uint8Array(padded.length / 2);
+  for (let i = 0; i < bytes.length; i += 1) {
+    const val = Number.parseInt(padded.slice(i * 2, i * 2 + 2), 16);
+    bytes[i] = Number.isNaN(val) ? 0x20 : val;
+  }
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    let out = "";
+    for (let i = 2; i + 1 < bytes.length; i += 2) {
+      const code = (bytes[i] << 8) | bytes[i + 1];
+      if (code > 0) out += String.fromCharCode(code);
+    }
+    return out;
+  }
+  return new TextDecoder("latin1").decode(bytes);
+}
+
+function extractTextOperatorsFromPdfStream(streamText: string): string {
+  const chunks: string[] = [];
+  const btBlocks = streamText.match(/BT[\s\S]*?ET/g) ?? [streamText];
+  for (const block of btBlocks) {
+    // Match TJ arrays [...] TJ or single Tj / ' / " literal or hex strings
+    const opRe = /\[([\s\S]*?)\]\s*TJ|\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*(?:Tj|'|")|<([0-9A-Fa-f\s]+)>\s*Tj/g;
+    let match: RegExpExecArray | null;
+    while ((match = opRe.exec(block)) !== null) {
+      if (match[1] !== undefined) {
+        const arrRe = /\(([^()\\]*(?:\\.[^()\\]*)*)\)|<([0-9A-Fa-f\s]+)>/g;
+        let inner: RegExpExecArray | null;
+        let line = "";
+        while ((inner = arrRe.exec(match[1])) !== null) {
+          if (inner[1] !== undefined) line += unescapePdfLiteral(inner[1]);
+          else if (inner[2] !== undefined) line += decodePdfHexString(inner[2]);
+        }
+        if (line.trim()) chunks.push(line);
+      } else if (match[2] !== undefined) {
+        const txt = unescapePdfLiteral(match[2]);
+        if (txt.trim()) chunks.push(txt);
+      } else if (match[3] !== undefined) {
+        const txt = decodePdfHexString(match[3]);
+        if (txt.trim()) chunks.push(txt);
+      }
+    }
+  }
+  return chunks.join(" ");
+}
+
+async function decompressPdfStream(
+  rawBytes: Uint8Array,
+  maxOutputBytes: number,
+): Promise<Uint8Array | null> {
+  if (typeof DecompressionStream === "undefined") return null;
+  for (const format of ["deflate", "deflate-raw"] as const) {
+    try {
+      const ds = new DecompressionStream(format);
+      const copy = new Uint8Array(rawBytes.byteLength);
+      copy.set(rawBytes);
+      const stream = new Blob([copy]).stream().pipeThrough(ds);
+      const reader = stream.getReader();
+      const parts: Uint8Array[] = [];
+      let total = 0;
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (value) {
+          total += value.byteLength;
+          if (total > maxOutputBytes) {
+            await reader.cancel();
+            return null;
+          }
+          parts.push(value);
+        }
+      }
+      const merged = new Uint8Array(total);
+      let offset = 0;
+      for (const part of parts) {
+        merged.set(part, offset);
+        offset += part.byteLength;
+      }
+      return merged;
+    } catch {
+      // Try next format or skip non-deflate stream
+    }
+  }
+  return null;
+}
+
+/**
+ * Extracts readable text from uncompressed or FlateDecode PDF streams in pure TypeScript.
+ * Bounded in stream count and decoded bytes to protect Edge Function memory and CPU limits.
+ */
+export async function extractPdfText(
+  bytes: Uint8Array,
+  maxChars = MAX_ATTACHMENT_PROMPT_CHARS,
+): Promise<string> {
+  const MAX_STREAMS = 64;
+  const MAX_TOTAL_DECODED_BYTES = 4 * 1024 * 1024;
+  const rawLatin1 = new TextDecoder("latin1").decode(bytes);
+  const extractedParts: string[] = [];
+  let totalDecodedBytes = 0;
+  let streamCount = 0;
+
+  let cursor = 0;
+  while (streamCount < MAX_STREAMS && totalDecodedBytes < MAX_TOTAL_DECODED_BYTES) {
+    const streamIdx = rawLatin1.indexOf("stream", cursor);
+    if (streamIdx === -1) break;
+
+    let dataStart = streamIdx + 6;
+    if (rawLatin1[dataStart] === "\r" && rawLatin1[dataStart + 1] === "\n") {
+      dataStart += 2;
+    } else if (rawLatin1[dataStart] === "\n" || rawLatin1[dataStart] === "\r") {
+      dataStart += 1;
+    } else {
+      cursor = streamIdx + 6;
+      continue;
+    }
+
+    const endIdx = rawLatin1.indexOf("endstream", dataStart);
+    if (endIdx === -1) break;
+
+    let dataEnd = endIdx;
+    if (rawLatin1[dataEnd - 1] === "\n") dataEnd -= 1;
+    if (rawLatin1[dataEnd - 1] === "\r") dataEnd -= 1;
+
+    const dictSlice = rawLatin1.slice(Math.max(0, streamIdx - 320), streamIdx);
+    const isFlate = /\/FlateDecode\b/.test(dictSlice);
+    const streamBytes = bytes.subarray(dataStart, Math.max(dataStart, dataEnd));
+    streamCount += 1;
+    cursor = endIdx + 9;
+
+    let decodedText = "";
+    if (isFlate) {
+      const remaining = MAX_TOTAL_DECODED_BYTES - totalDecodedBytes;
+      const inflated = await decompressPdfStream(streamBytes, Math.min(remaining, 1024 * 1024));
+      if (inflated) {
+        totalDecodedBytes += inflated.byteLength;
+        decodedText = new TextDecoder("latin1").decode(inflated);
+      }
+    } else if (!/\/Subtype\s*\/Image\b/.test(dictSlice)) {
+      totalDecodedBytes += streamBytes.byteLength;
+      decodedText = new TextDecoder("latin1").decode(streamBytes);
+    }
+
+    if (decodedText && /BT\b/.test(decodedText)) {
+      const text = extractTextOperatorsFromPdfStream(decodedText);
+      if (text.trim()) {
+        extractedParts.push(text.trim());
+        if (extractedParts.join("\n").length >= maxChars) {
+          break;
+        }
+      }
+    }
+  }
+
+  return extractedParts
+    .join("\n")
+    .replace(/\u0000/g, "")
+    .replace(/[ \t]+/g, " ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim()
+    .slice(0, maxChars);
+}
+
+export function formatHumanByteSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export function formatAttachmentPromptBlock(
+  name: string,
+  mimeType: string,
+  textContent: string,
+): string {
+  const clean = textContent.replace(/\u0000/g, "").trim();
+  const truncated = clean.length > MAX_ATTACHMENT_PROMPT_CHARS;
+  const shown = truncated
+    ? `${clean.slice(0, MAX_ATTACHMENT_PROMPT_CHARS)}\n[... truncated for model context: ${MAX_ATTACHMENT_PROMPT_CHARS} of ${clean.length} chars shown]`
+    : clean;
+  return `\n\n---\nAttached file: ${name} (${mimeType})\n\`\`\`\n${shown}\n\`\`\``;
+}
+
+export function parseAndValidateAttachments(
+  raw: unknown,
+): { ok: true; items: ValidatedAttachmentItem[] } | { ok: false; reason: string } {
+  if (raw === undefined || raw === null) {
+    return { ok: true, items: [] };
+  }
+  if (!Array.isArray(raw)) {
+    return { ok: false, reason: "Attachments must be an array." };
+  }
+  if (raw.length > MAX_ATTACHMENTS) {
+    return { ok: false, reason: `At most ${MAX_ATTACHMENTS} attachments are allowed.` };
+  }
+
+  const encoder = new TextEncoder();
+  const items: ValidatedAttachmentItem[] = [];
+
+  for (const item of raw) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      return { ok: false, reason: "Invalid attachment entry." };
+    }
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.name !== "string" || typeof rec.mimeType !== "string") {
+      return { ok: false, reason: "Attachment name and mimeType are required." };
+    }
+
+    const safeName = sanitizeAttachmentName(rec.name);
+    if (!safeName) {
+      return { ok: false, reason: "Attachment name cannot be empty." };
+    }
+
+    const mimeType = normalizeAttachmentMimeType(rec.mimeType);
+    if (!ALLOWED_ATTACHMENT_MIME_TYPES.has(mimeType)) {
+      return { ok: false, reason: `Unsupported attachment type: ${mimeType || "unknown"}.` };
+    }
+
+    let declaredSize: number | undefined;
+    if (rec.sizeBytes !== undefined) {
+      if (
+        typeof rec.sizeBytes !== "number" ||
+        !Number.isFinite(rec.sizeBytes) ||
+        rec.sizeBytes < 0 ||
+        rec.sizeBytes > MAX_ATTACHMENT_BYTES
+      ) {
+        return { ok: false, reason: "Attachment exceeds 10 MB size limit." };
+      }
+      declaredSize = Math.floor(rec.sizeBytes);
+    }
+
+    const hasStoragePath = typeof rec.storagePath === "string" && rec.storagePath.length > 0;
+    const hasDataUrl = typeof rec.dataUrl === "string" && rec.dataUrl.length > 0;
+    const hasDataBase64 = typeof rec.dataBase64 === "string" && rec.dataBase64.length > 0;
+    const hasContent = typeof rec.content === "string";
+
+    if (rec.storagePath !== undefined && typeof rec.storagePath !== "string") {
+      return { ok: false, reason: "Invalid storagePath." };
+    }
+    if (rec.dataUrl !== undefined && typeof rec.dataUrl !== "string") {
+      return { ok: false, reason: "Invalid dataUrl." };
+    }
+    if (rec.dataBase64 !== undefined && typeof rec.dataBase64 !== "string") {
+      return { ok: false, reason: "Invalid dataBase64." };
+    }
+    if (rec.content !== undefined && typeof rec.content !== "string") {
+      return { ok: false, reason: "Invalid content." };
+    }
+
+    if (hasStoragePath) {
+      const storagePath = rec.storagePath as string;
+      if (!isValidUserStoragePath(storagePath)) {
+        return { ok: false, reason: "Invalid storagePath." };
+      }
+      items.push({
+        name: safeName,
+        mimeType,
+        storagePath,
+        sizeBytes: declaredSize,
+      });
+      continue;
+    }
+
+    if (hasDataUrl || hasDataBase64) {
+      let base64 = (rec.dataBase64 as string | undefined) ?? "";
+      if (hasDataUrl) {
+        const parsed = parseDataUrl(rec.dataUrl as string);
+        if (!parsed || parsed.mimeType !== mimeType) {
+          return { ok: false, reason: "Malformed attachment data URL or mismatched MIME type." };
+        }
+        base64 = parsed.base64;
+      } else if (base64.trim().startsWith("data:")) {
+        const parsed = parseDataUrl(base64);
+        if (!parsed || parsed.mimeType !== mimeType) {
+          return { ok: false, reason: "Malformed attachment data URL or mismatched MIME type." };
+        }
+        base64 = parsed.base64;
+      }
+
+      const bytes = decodeBase64Strict(base64, MAX_ATTACHMENT_BYTES);
+      if (!bytes) {
+        return { ok: false, reason: "Attachment payload is invalid or exceeds 10 MB." };
+      }
+      if (!verifyAttachmentMagicBytes(bytes, mimeType)) {
+        return { ok: false, reason: "Attachment file contents do not match its declared type." };
+      }
+
+      if (isTextAttachmentMime(mimeType)) {
+        const textContent = new TextDecoder("utf-8", { fatal: false })
+          .decode(bytes)
+          .replace(/\u0000/g, "");
+        items.push({
+          name: safeName,
+          mimeType,
+          bytes,
+          textContent,
+          sizeBytes: bytes.byteLength,
+        });
+      } else {
+        items.push({
+          name: safeName,
+          mimeType,
+          bytes,
+          sizeBytes: bytes.byteLength,
+        });
+      }
+      continue;
+    }
+
+    if (hasContent) {
+      if (!isTextAttachmentMime(mimeType)) {
+        return {
+          ok: false,
+          reason: "Binary attachments require storagePath or base64 data.",
+        };
+      }
+      const cleanText = (rec.content as string).replace(/\u0000/g, "");
+      const byteLen = encoder.encode(cleanText).byteLength;
+      if (byteLen > MAX_ATTACHMENT_BYTES) {
+        return { ok: false, reason: "Attachment exceeds 10 MB size limit." };
+      }
+      if (!cleanText.trim()) continue;
+      items.push({
+        name: safeName,
+        mimeType,
+        textContent: cleanText,
+        sizeBytes: byteLen,
+      });
+      continue;
+    }
+
+    return { ok: false, reason: "Attachment payload is missing." };
+  }
+
+  return { ok: true, items };
+}
 
 /**
  * Validates and formats optional text attachments per docs/contract.md Section 6.2.
- * Returns null when invalid so the caller can reject malformed payloads cleanly.
+ * Returns { ok: false } when invalid so the caller can reject malformed payloads cleanly.
  */
 export function formatValidatedAttachments(
   raw: unknown,
 ): { ok: true; text: string } | { ok: false } {
-  if (raw === undefined || raw === null) {
-    return { ok: true, text: "" };
-  }
-  if (!Array.isArray(raw) || raw.length > MAX_ATTACHMENTS) {
+  const parsed = parseAndValidateAttachments(raw);
+  if (!parsed.ok) {
     return { ok: false };
   }
   const blocks: string[] = [];
-  for (const item of raw) {
-    if (!item || typeof item !== "object" || Array.isArray(item)) {
-      return { ok: false };
+  for (const item of parsed.items) {
+    if (item.textContent !== undefined) {
+      blocks.push(formatAttachmentPromptBlock(item.name, item.mimeType, item.textContent));
+    } else {
+      const sizeNote = item.sizeBytes !== undefined ? `, ${formatHumanByteSize(item.sizeBytes)}` : "";
+      blocks.push(`\n\n---\nAttached file: ${item.name} (${item.mimeType}${sizeNote})`);
     }
-    const rec = item as Record<string, unknown>;
-    if (
-      typeof rec.name !== "string" ||
-      typeof rec.mimeType !== "string" ||
-      typeof rec.content !== "string"
-    ) {
-      return { ok: false };
-    }
-    const safeName = rec.name
-      .replace(/[\r\n\u0000-\u001f]+/g, " ")
-      .trim()
-      .slice(0, MAX_ATTACHMENT_NAME_CHARS);
-    const safeContent = rec.content.trim().slice(0, MAX_ATTACHMENT_CONTENT_CHARS);
-    if (!safeName || !safeContent) continue;
-    blocks.push(`\n\n---\nAttached file: ${safeName}\n\`\`\`\n${safeContent}\n\`\`\``);
   }
   return { ok: true, text: blocks.join("") };
 }

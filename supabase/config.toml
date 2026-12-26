@@ -37,3 +37,21 @@ verify_jwt = false
 
 [functions.delete-account]
 verify_jwt = false
+
+[storage]
+enabled = true
+file_size_limit = "50MiB"
+
+[storage.buckets.chat-attachments]
+public = false
+file_size_limit = "10MiB"
+allowed_mime_types = [
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "application/pdf",
+  "text/plain",
+  "text/markdown",
+  "text/csv",
+  "application/json"
+]
