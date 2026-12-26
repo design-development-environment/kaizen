@@ -3,6 +3,8 @@ import './styles/app.css';
 
 export { KaizenApp } from './components/KaizenApp';
 export type { KaizenAppProps } from './components/KaizenApp';
+export { DownloadPage } from './components/DownloadPage';
+export type { DownloadPageProps, WindowsDownloadMeta } from './components/DownloadPage';
 export { Squircle } from './components/Squircle';
 export { createMockBackend } from './lib/mockBackend';
 export { getKaizenBackend } from './lib/api';

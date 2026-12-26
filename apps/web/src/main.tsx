@@ -1,9 +1,14 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
-import { KaizenApp } from '@kaizen/ui';
+import { DownloadPage, KaizenApp } from '@kaizen/ui';
+
+const isDownloadRoute =
+  typeof window !== 'undefined' &&
+  (window.location.pathname === '/download' ||
+    window.location.pathname === '/download/');
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <KaizenApp />
+    {isDownloadRoute ? <DownloadPage /> : <KaizenApp />}
   </React.StrictMode>,
 );
