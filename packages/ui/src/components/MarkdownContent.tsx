@@ -1,6 +1,7 @@
 import React from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { isTauriRuntime } from '../lib/env';
 import { stripReasoningTags } from '../lib/sanitize';
 import { CodeBlock } from './CodeBlock';
 
@@ -24,9 +25,18 @@ function isSafeHref(href: string | undefined): boolean {
 
 /**
  * Renders assistant Markdown safely without raw HTML execution.
+ * On desktop (Tauri), external links open in the user's default system browser.
  */
 export const MarkdownContent: React.FC<MarkdownContentProps> = ({ content }) => {
   const safeContent = stripReasoningTags(content);
+
+  const handleLinkClick = (e: React.MouseEvent<HTMLAnchorElement>, href: string) => {
+    if (!isTauriRuntime()) return;
+    e.preventDefault();
+    void import('@tauri-apps/plugin-opener')
+      .then(({ openUrl }) => openUrl(href))
+      .catch(() => {});
+  };
 
   return (
     <div className="kz-md">
@@ -59,6 +69,7 @@ export const MarkdownContent: React.FC<MarkdownContentProps> = ({ content }) => 
                 href={href}
                 target="_blank"
                 rel="noopener noreferrer"
+                onClick={(e) => handleLinkClick(e, href as string)}
                 {...props}
               >
                 {children}
