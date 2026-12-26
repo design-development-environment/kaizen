@@ -7,16 +7,19 @@
 html,
 body,
 #root {
-  height: 100%;
+  height: var(--svh);
+  min-height: 100svh;
   margin: 0;
   padding: 0;
+  max-width: 100%;
+  overflow-x: hidden;
 }
 
 body {
   font-family: var(--font-sans);
-  font-size: 14px;
+  font-size: var(--type-body-m);
   line-height: 1.5;
-  color: var(--color-text);
+  color: var(--color-on-bg);
   background-color: var(--color-bg);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
@@ -43,9 +46,10 @@ button:disabled {
   opacity: 0.5;
 }
 
+/* Never remove focus rings */
 :focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-ring-offset);
 }
 
 .sr-only {
@@ -81,42 +85,56 @@ button:disabled {
   z-index: 2;
 }
 
-/* Focus outline helper for clipped squircles */
-.kz-focus-ring:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
+/* Tap area helper (minimum 44px touch target) */
+.kz-tap {
+  min-width: var(--tap-area-min);
+  min-height: var(--tap-area-min);
 }
 
-/* Buttons */
+/* Buttons — never wrap text, press to scale(0.97) */
 .kz-btn {
   position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: var(--space-2);
-  min-height: 36px;
+  min-height: var(--tap-area-min);
   padding: 0 var(--space-4);
   font-size: 14px;
-  font-weight: 500;
+  font-weight: var(--fw-medium);
   line-height: 1;
   white-space: nowrap;
-  transition: background-color var(--duration-fast) var(--ease-out),
-    color var(--duration-fast) var(--ease-out),
-    opacity var(--duration-fast) var(--ease-out);
+  transition:
+    background-color var(--dur-fast) var(--ease-enter),
+    color var(--dur-fast) var(--ease-enter),
+    opacity var(--dur-fast) var(--ease-enter),
+    transform var(--dur-micro) var(--ease-enter),
+    box-shadow var(--dur-fast) var(--ease-enter);
+}
+
+.kz-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.kz-btn-compact {
+  min-height: 36px;
+  padding: 0 var(--space-3);
+  font-size: 12px;
 }
 
 .kz-btn-primary {
-  background-color: var(--color-accent);
-  color: var(--color-accent-text);
+  background-color: var(--color-primary);
+  color: var(--color-on-primary);
 }
 
 .kz-btn-primary:hover:not(:disabled) {
-  background-color: var(--color-accent-hover);
+  background-color: var(--brand-700);
+  box-shadow: var(--shadow-brand);
 }
 
 .kz-btn-secondary {
   background-color: var(--color-surface);
-  color: var(--color-text);
+  color: var(--color-on-surface);
 }
 
 .kz-btn-secondary:hover:not(:disabled) {
@@ -130,7 +148,7 @@ button:disabled {
 
 .kz-btn-ghost:hover:not(:disabled) {
   background-color: var(--color-surface-hover);
-  color: var(--color-text);
+  color: var(--color-on-bg);
 }
 
 .kz-btn-danger {
@@ -139,7 +157,7 @@ button:disabled {
 }
 
 .kz-btn-danger:hover:not(:disabled) {
-  opacity: 0.9;
+  opacity: 0.92;
 }
 
 .kz-btn-danger-soft {
@@ -155,22 +173,56 @@ button:disabled {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
+  min-width: 36px;
+  min-height: 36px;
   color: var(--color-text-secondary);
   background-color: transparent;
-  transition: background-color var(--duration-fast) var(--ease-out),
-    color var(--duration-fast) var(--ease-out);
+  transition:
+    background-color var(--dur-fast) var(--ease-enter),
+    color var(--dur-fast) var(--ease-enter),
+    transform var(--dur-micro) var(--ease-enter);
 }
 
 .kz-icon-btn:hover:not(:disabled) {
   background-color: var(--color-surface-hover);
-  color: var(--color-text);
+  color: var(--color-on-bg);
+}
+
+.kz-icon-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+/* Text swap & icon swap helpers (Motion #3, #6, #7) */
+.kz-swap-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.kz-swap-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  animation: kz-icon-blur-in var(--dur-fast) var(--ease-enter);
+}
+
+@keyframes kz-icon-blur-in {
+  from {
+    opacity: 0;
+    filter: blur(4px);
+    transform: scale(0.86);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0);
+    transform: scale(1);
+  }
 }
 
 /* Loading screen */
 .kz-boot {
-  height: 100%;
+  height: var(--svh);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -185,7 +237,7 @@ button:disabled {
   width: 20px;
   height: 20px;
   border: 2px solid var(--color-border-strong);
-  border-top-color: var(--color-accent);
+  border-top-color: var(--color-primary);
   border-radius: 50%;
   animation: kz-spin 0.7s linear infinite;
 }
@@ -198,21 +250,22 @@ button:disabled {
 
 /* Auth Screen */
 .kz-auth-page {
-  height: 100%;
+  height: var(--svh);
   width: 100%;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: var(--space-6);
-  background-color: var(--color-sidebar);
+  padding: var(--space-6) var(--space-4);
+  background-color: var(--color-bg-secondary);
   overflow-y: auto;
 }
 
 .kz-auth-card {
   width: 100%;
-  max-width: 408px;
-  background-color: var(--color-bg);
+  max-width: 416px;
+  background-color: var(--color-surface-elevated);
   padding: var(--space-8);
+  box-shadow: var(--shadow-dialog);
 }
 
 .kz-auth-header {
@@ -227,9 +280,9 @@ button:disabled {
 .kz-auth-title {
   margin: var(--space-1) 0 0;
   font-size: 22px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   letter-spacing: -0.02em;
-  color: var(--color-text);
+  color: var(--color-on-bg);
 }
 
 .kz-auth-subtitle {
@@ -243,7 +296,7 @@ button:disabled {
   grid-template-columns: repeat(2, 1fr);
   gap: 2px;
   padding: 4px;
-  background-color: var(--color-surface);
+  background-color: var(--color-bg-secondary);
   margin-bottom: var(--space-5);
 }
 
@@ -252,19 +305,27 @@ button:disabled {
 }
 
 .kz-segmented-btn {
-  min-height: 32px;
+  min-height: 36px;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--fw-medium);
+  white-space: nowrap;
   color: var(--color-text-secondary);
   background-color: transparent;
-  transition: background-color var(--duration-fast) var(--ease-out),
-    color var(--duration-fast) var(--ease-out);
+  transition:
+    background-color var(--dur-fast) var(--ease-enter),
+    color var(--dur-fast) var(--ease-enter),
+    transform var(--dur-micro) var(--ease-enter);
+}
+
+.kz-segmented-btn:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 .kz-segmented-btn[aria-selected="true"],
 .kz-segmented-btn[aria-pressed="true"] {
   background-color: var(--color-surface-elevated);
-  color: var(--color-text);
+  color: var(--color-on-bg);
+  box-shadow: 0 1px 2px var(--color-shadow-sm);
 }
 
 .kz-form {
@@ -281,15 +342,15 @@ button:disabled {
 
 .kz-label {
   font-size: 12px;
-  font-weight: 500;
-  color: var(--color-text);
+  font-weight: var(--fw-medium);
+  color: var(--color-on-surface);
 }
 
 .kz-input,
 .kz-textarea {
   width: 100%;
-  background-color: var(--color-bg);
-  color: var(--color-text);
+  background-color: var(--color-surface);
+  color: var(--color-on-bg);
   border: none;
   padding: 10px 12px;
   font-size: 14px;
@@ -307,17 +368,20 @@ button:disabled {
 }
 
 .kz-input-shell {
-  background-color: var(--color-bg);
-  transition: background-color var(--duration-fast) var(--ease-out);
+  background-color: var(--color-surface);
+  transition:
+    background-color var(--dur-fast) var(--ease-enter),
+    box-shadow var(--dur-fast) var(--ease-enter);
 }
 
 .kz-input-shell:focus-within {
-  outline: 2px solid var(--color-accent);
+  box-shadow: var(--shadow-focus-halo);
+  outline: var(--focus-ring);
   outline-offset: 1px;
 }
 
 .kz-input-shell-sidebar {
-  background-color: var(--color-bg);
+  background-color: var(--color-surface);
 }
 
 .kz-divider {
@@ -341,7 +405,7 @@ button:disabled {
   display: flex;
   align-items: flex-start;
   gap: var(--space-2);
-  padding: var(--space-3);
+  padding: var(--space-3) var(--space-4);
   font-size: 13px;
   line-height: 1.4;
 }
@@ -358,7 +422,20 @@ button:disabled {
 
 .kz-banner-info {
   background-color: var(--color-accent-soft);
-  color: var(--color-text);
+  color: var(--color-on-surface);
+}
+
+/* Motion #10: Error shake */
+.kz-error-shake {
+  animation: kz-shake var(--dur-slow) var(--ease-move);
+}
+
+@keyframes kz-shake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-6px); }
+  45% { transform: translateX(5px); }
+  70% { transform: translateX(-3px); }
+  88% { transform: translateX(2px); }
 }
 
 .kz-auth-footnote {
@@ -372,46 +449,49 @@ button:disabled {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 2px 8px;
+  padding: 3px 10px;
   font-size: 11px;
-  font-weight: 500;
+  font-weight: var(--fw-medium);
   color: var(--color-text-secondary);
   background-color: var(--color-surface);
+  white-space: nowrap;
 }
 
 /* App shell */
 .kz-shell {
   display: flex;
-  height: 100%;
+  height: var(--svh);
   width: 100%;
+  max-width: 100%;
   background-color: var(--color-bg);
   position: relative;
   overflow: hidden;
 }
 
-/* Sidebar */
+/* ===== Sidebar (MAU-53) ===== */
 .kz-sidebar {
   width: var(--sidebar-width);
   min-width: var(--sidebar-width);
   height: 100%;
   display: flex;
   flex-direction: column;
-  background-color: var(--color-sidebar);
-  border-right: 1px solid var(--color-border);
-  transition: width var(--duration-normal) var(--ease-out),
-    min-width var(--duration-normal) var(--ease-out),
-    transform var(--duration-normal) var(--ease-out),
-    opacity var(--duration-fast) var(--ease-out);
+  background-color: var(--color-bg-secondary);
+  padding: var(--space-3) var(--space-3) var(--space-2);
+  gap: var(--space-3);
+  transition:
+    width var(--dur-move) var(--ease-move),
+    min-width var(--dur-move) var(--ease-move),
+    transform var(--dur-move) var(--ease-move);
   overflow: hidden;
   z-index: 20;
 }
 
+/* Desktop collapsed 72px icon rail (MAU-53 sidebar.html) */
 .kz-sidebar.is-collapsed {
-  width: 0;
-  min-width: 0;
-  border-right: none;
-  opacity: 0;
-  pointer-events: none;
+  width: var(--sidebar-collapsed-width);
+  min-width: var(--sidebar-collapsed-width);
+  align-items: center;
+  padding-inline: var(--space-2);
 }
 
 .kz-sidebar-backdrop {
@@ -423,36 +503,68 @@ button:disabled {
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
-  padding: var(--space-3) var(--space-3) var(--space-2);
+  width: 100%;
+  padding: var(--space-1) 0;
+}
+
+.kz-sidebar.is-collapsed .kz-sidebar-top {
+  flex-direction: column;
+  justify-content: center;
+  gap: var(--space-2);
 }
 
 .kz-sidebar-brand {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  font-size: 14px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-  color: var(--color-text);
+  font-size: 16px;
+  font-weight: var(--fw-semibold);
+  letter-spacing: -0.015em;
+  color: var(--color-on-bg);
   padding-left: var(--space-1);
+}
+
+.kz-sidebar.is-collapsed .kz-sidebar-brand {
+  padding-left: 0;
 }
 
 .kz-sidebar-actions {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  padding: 0 var(--space-3) var(--space-3);
+  width: 100%;
+}
+
+.kz-new-chat-btn {
+  width: 100%;
+  justify-content: flex-start;
+  min-height: var(--tap-area-min);
+  padding: 0 var(--space-4);
+  font-size: 14px;
+  background-color: var(--color-primary);
+  color: var(--color-on-primary);
+}
+
+.kz-new-chat-btn:hover:not(:disabled) {
+  background-color: var(--brand-700);
+  box-shadow: var(--shadow-brand);
+}
+
+.kz-sidebar.is-collapsed .kz-new-chat-btn {
+  justify-content: center;
+  padding: 0;
 }
 
 .kz-search-wrap {
   position: relative;
   display: flex;
   align-items: center;
+  width: 100%;
 }
 
 .kz-search-icon {
   position: absolute;
-  left: 10px;
+  left: 12px;
   color: var(--color-text-secondary);
   pointer-events: none;
   z-index: 2;
@@ -460,12 +572,19 @@ button:disabled {
 
 .kz-search-input {
   width: 100%;
-  height: 32px;
-  padding: 0 28px 0 32px;
-  font-size: 13px;
-  background-color: var(--color-bg);
-  color: var(--color-text);
+  min-height: var(--tap-area-min);
+  padding: 0 34px 0 36px;
+  font-size: 14px;
+  background-color: var(--color-surface);
+  color: var(--color-on-surface);
   border: none;
+  transition: opacity var(--dur-fast) var(--ease-exit), filter var(--dur-fast) var(--ease-exit);
+}
+
+/* Motion #11: Dissolve on clear */
+.kz-search-input.is-clearing {
+  opacity: 0.25;
+  filter: blur(2px);
 }
 
 .kz-search-input:focus {
@@ -478,9 +597,9 @@ button:disabled {
 
 .kz-search-clear {
   position: absolute;
-  right: 4px;
-  width: 24px;
-  height: 24px;
+  right: 6px;
+  width: 32px;
+  height: 32px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -490,34 +609,145 @@ button:disabled {
 
 .kz-sidebar-list {
   flex: 1;
+  width: 100%;
   overflow-y: auto;
-  padding: 0 var(--space-2) var(--space-3);
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding-bottom: var(--space-2);
 }
 
 .kz-group {
-  margin-top: var(--space-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
 }
 
-.kz-group:first-child {
-  margin-top: var(--space-1);
+.kz-group-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 var(--space-2);
 }
 
 .kz-group-label {
   padding: 0 var(--space-2) var(--space-1);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
+  font-size: var(--type-overline);
+  font-weight: var(--fw-medium);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
   color: var(--color-text-secondary);
 }
 
+.kz-group-header .kz-group-label {
+  padding: 0;
+}
+
+.kz-group-add-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  color: var(--color-text-secondary);
+  border-radius: var(--radius-md);
+  transition: background-color var(--dur-fast) var(--ease-enter), color var(--dur-fast) var(--ease-enter);
+}
+
+.kz-group-add-btn:hover {
+  background-color: var(--color-surface-hover);
+  color: var(--color-on-bg);
+}
+
+/* Projects */
+.kz-project-form {
+  padding: 0 var(--space-1);
+}
+
+.kz-project-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.kz-project-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: 40px;
+  padding: 2px var(--space-2);
+  background-color: var(--color-surface);
+  transition: background-color var(--dur-fast) var(--ease-enter);
+}
+
+.kz-project-item:hover {
+  background-color: var(--color-surface-hover);
+}
+
+.kz-project-item.is-active {
+  background-color: var(--color-primary-container);
+  color: var(--color-primary);
+}
+
+.kz-project-select {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 36px;
+  text-align: left;
+  font-size: 13px;
+  font-weight: var(--fw-medium);
+}
+
+.kz-project-folder {
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-sm);
+  background-color: var(--brand-100);
+  color: var(--brand-700);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.kz-project-badge {
+  font-size: 11px;
+  font-weight: var(--fw-semibold);
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+  background-color: var(--color-surface-hover);
+  color: var(--color-text-secondary);
+}
+
+.kz-project-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kz-project-assign {
+  font-size: 11px;
+  padding: 2px 4px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border);
+  background-color: var(--color-surface-elevated);
+  color: var(--color-on-surface);
+  max-width: 90px;
+}
+
+/* Chat row (MAU-53 sidebar.html) */
 .kz-chat-row {
   position: relative;
   display: flex;
   align-items: center;
   gap: var(--space-1);
-  min-height: 34px;
-  padding: 2px 4px;
-  transition: background-color var(--duration-fast) var(--ease-out);
+  min-height: var(--tap-area-min);
+  padding: 2px var(--space-1);
+  transition: background-color var(--dur-fast) var(--ease-enter);
 }
 
 .kz-chat-row:hover {
@@ -525,16 +755,81 @@ button:disabled {
 }
 
 .kz-chat-row.is-active {
-  background-color: var(--color-surface-active);
+  background-color: var(--color-primary-container);
+  color: var(--color-primary);
 }
 
 .kz-chat-select {
   flex: 1;
   min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 40px;
+  padding: 4px var(--space-2);
   text-align: left;
-  padding: 6px 6px;
-  font-size: 13px;
-  color: var(--color-text);
+  transition: transform var(--dur-micro) var(--ease-enter);
+}
+
+.kz-chat-select:active {
+  transform: scale(0.97);
+}
+
+.kz-sidebar.is-collapsed .kz-chat-select {
+  justify-content: center;
+  padding: 4px 0;
+}
+
+.kz-chat-avatar {
+  position: relative;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-full);
+  background-color: var(--color-surface-border);
+  color: var(--color-on-surface);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: var(--fw-semibold);
+  flex-shrink: 0;
+}
+
+.kz-chat-row.is-active .kz-chat-avatar {
+  background-color: var(--color-primary);
+  color: var(--color-on-primary);
+}
+
+.kz-generating-dot {
+  position: absolute;
+  top: -1px;
+  right: -1px;
+  width: 9px;
+  height: 9px;
+  border-radius: var(--radius-full);
+  background-color: var(--color-primary);
+  border: 2px solid var(--color-bg-secondary);
+  animation: kz-pulse 1.1s ease-in-out infinite;
+}
+
+.kz-chat-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.kz-chat-title {
+  font-size: 14px;
+  font-weight: var(--fw-medium);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kz-chat-subtitle {
+  font-size: 12px;
+  color: var(--color-primary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -545,7 +840,7 @@ button:disabled {
   align-items: center;
   gap: 2px;
   opacity: 0;
-  transition: opacity var(--duration-fast) var(--ease-out);
+  transition: opacity var(--dur-fast) var(--ease-enter);
 }
 
 .kz-chat-row:hover .kz-chat-row-actions,
@@ -558,14 +853,20 @@ button:disabled {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  height: 26px;
   color: var(--color-text-secondary);
+  flex-shrink: 0;
+  transition: background-color var(--dur-fast) var(--ease-enter), color var(--dur-fast) var(--ease-enter);
 }
 
 .kz-row-icon-btn:hover {
-  color: var(--color-text);
+  color: var(--color-on-bg);
   background-color: var(--color-bg);
+}
+
+.kz-row-icon-btn.is-pinned {
+  color: var(--color-primary);
 }
 
 .kz-row-icon-btn.is-danger:hover {
@@ -574,67 +875,99 @@ button:disabled {
 
 .kz-rename-input {
   width: 100%;
-  height: 28px;
-  padding: 0 8px;
+  min-height: 36px;
+  padding: 0 10px;
   font-size: 13px;
   background-color: var(--color-bg);
-  color: var(--color-text);
-  border: 1px solid var(--color-accent);
-  border-radius: 6px;
+  color: var(--color-on-bg);
+  border: 1px solid var(--color-primary);
+  border-radius: var(--radius-md);
 }
 
 .kz-sidebar-empty {
-  padding: var(--space-6) var(--space-3);
+  padding: var(--space-8) var(--space-3);
   text-align: center;
-  font-size: 13px;
   color: var(--color-text-secondary);
 }
 
+.kz-sidebar-empty-title {
+  font-size: 14px;
+  font-weight: var(--fw-medium);
+  color: var(--color-on-surface);
+}
+
+.kz-sidebar-empty-sub {
+  font-size: 12px;
+  margin-top: var(--space-1);
+}
+
+/* Motion #12: Skeleton loading */
+.kz-skeleton-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
 .kz-skeleton {
-  height: 30px;
-  margin: 6px var(--space-2);
-  background-color: var(--color-surface-hover);
-  animation: kz-pulse 1.3s ease-in-out infinite;
+  height: 44px;
+  background: linear-gradient(
+    90deg,
+    var(--color-surface) 25%,
+    var(--color-surface-hover) 50%,
+    var(--color-surface) 75%
+  );
+  background-size: 200% 100%;
+  animation: kz-skeleton-shimmer 1.2s var(--ease-move) infinite;
+}
+
+@keyframes kz-skeleton-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
 }
 
 @keyframes kz-pulse {
-  0%, 100% {
-    opacity: 0.55;
-  }
-  50% {
-    opacity: 1;
-  }
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 1; }
 }
 
 .kz-sidebar-footer {
-  border-top: 1px solid var(--color-border);
-  padding: var(--space-2) var(--space-3);
+  width: 100%;
+  padding-top: var(--space-2);
 }
 
 .kz-user-btn {
   width: 100%;
+  min-height: var(--tap-area-min);
   display: flex;
   align-items: center;
-  gap: var(--space-2);
-  padding: 6px var(--space-2);
+  gap: var(--space-3);
+  padding: var(--space-2);
   text-align: left;
-  transition: background-color var(--duration-fast) var(--ease-out);
+  transition: background-color var(--dur-fast) var(--ease-enter), transform var(--dur-micro) var(--ease-enter);
+}
+
+.kz-sidebar.is-collapsed .kz-user-btn {
+  justify-content: center;
 }
 
 .kz-user-btn:hover {
   background-color: var(--color-surface-hover);
 }
 
+.kz-user-btn:active {
+  transform: scale(0.97);
+}
+
 .kz-avatar {
-  width: 28px;
-  height: 28px;
+  width: 32px;
+  height: 32px;
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 12px;
-  font-weight: 600;
-  background-color: var(--color-accent);
+  font-size: 13px;
+  font-weight: var(--fw-semibold);
+  background: var(--grad-brand);
   color: #FFFFFF;
 }
 
@@ -647,8 +980,8 @@ button:disabled {
 
 .kz-user-name {
   font-size: 13px;
-  font-weight: 500;
-  color: var(--color-text);
+  font-weight: var(--fw-medium);
+  color: var(--color-on-bg);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -662,7 +995,7 @@ button:disabled {
   text-overflow: ellipsis;
 }
 
-/* Main column */
+/* ===== Main column ===== */
 .kz-main {
   flex: 1;
   min-width: 0;
@@ -680,7 +1013,6 @@ button:disabled {
   justify-content: space-between;
   gap: var(--space-2);
   padding: 0 var(--space-4);
-  border-bottom: 1px solid var(--color-border);
   background-color: var(--color-bg);
 }
 
@@ -699,7 +1031,7 @@ button:disabled {
 
 .kz-topbar-title {
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--fw-medium);
   color: var(--color-text-secondary);
   white-space: nowrap;
   overflow: hidden;
@@ -707,7 +1039,7 @@ button:disabled {
   max-width: 320px;
 }
 
-/* Model menu */
+/* Model menu (Motion #16: popover grows from trigger) */
 .kz-model-wrap {
   position: relative;
 }
@@ -716,28 +1048,46 @@ button:disabled {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 32px;
-  padding: 0 10px;
+  min-height: 38px;
+  padding: 0 12px;
   font-size: 14px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   letter-spacing: -0.01em;
-  color: var(--color-text);
-  transition: background-color var(--duration-fast) var(--ease-out);
+  white-space: nowrap;
+  color: var(--color-on-bg);
+  transition: background-color var(--dur-fast) var(--ease-enter), transform var(--dur-micro) var(--ease-enter);
 }
 
 .kz-model-trigger:hover {
   background-color: var(--color-surface);
 }
 
+.kz-model-trigger:active {
+  transform: scale(0.97);
+}
+
 .kz-model-popover {
   position: absolute;
   top: calc(100% + 6px);
   left: 0;
-  width: 264px;
+  width: 268px;
   padding: var(--space-2);
   background-color: var(--color-surface-elevated);
   box-shadow: var(--shadow-popover);
   z-index: 40;
+  transform-origin: top left;
+  animation: kz-popover-in var(--dur-base) var(--ease-enter);
+}
+
+@keyframes kz-popover-in {
+  from {
+    opacity: 0;
+    transform: scale(0.94) translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
 }
 
 .kz-model-option {
@@ -745,21 +1095,21 @@ button:disabled {
   align-items: flex-start;
   justify-content: space-between;
   gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
-  background-color: var(--color-surface);
+  padding: var(--space-3);
+  background-color: var(--color-primary-container);
 }
 
 .kz-model-name {
   font-size: 14px;
-  font-weight: 600;
-  color: var(--color-text);
+  font-weight: var(--fw-semibold);
+  color: var(--color-on-bg);
 }
 
 .kz-model-desc {
   margin-top: 2px;
   font-size: 12px;
   color: var(--color-text-secondary);
-  line-height: 1.35;
+  line-height: 1.4;
 }
 
 .kz-model-foot {
@@ -774,15 +1124,14 @@ button:disabled {
   align-items: center;
   justify-content: center;
   gap: var(--space-2);
-  padding: 6px var(--space-4);
+  padding: 8px var(--space-4);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--fw-medium);
   background-color: var(--color-warning-soft);
   color: var(--color-warning);
-  border-bottom: 1px solid var(--color-border);
 }
 
-/* Welcome Screen */
+/* Welcome Screen (Motion #13: Text reveal) */
 .kz-welcome {
   flex: 1;
   display: flex;
@@ -808,14 +1157,28 @@ button:disabled {
   align-items: center;
   gap: var(--space-2);
   text-align: center;
+  animation: kz-text-reveal var(--dur-slow) var(--ease-enter);
+}
+
+@keyframes kz-text-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+    filter: blur(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+    filter: blur(0);
+  }
 }
 
 .kz-welcome-title {
   margin: var(--space-1) 0 0;
-  font-size: 28px;
-  font-weight: 600;
+  font-size: 30px;
+  font-weight: var(--fw-semibold);
   letter-spacing: -0.025em;
-  color: var(--color-text);
+  color: var(--color-on-bg);
 }
 
 .kz-welcome-sub {
@@ -831,32 +1194,41 @@ button:disabled {
 .kz-chips {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--space-2);
+  gap: var(--space-3);
   width: 100%;
 }
 
 .kz-chip {
   text-align: left;
-  padding: var(--space-3) var(--space-4);
+  padding: var(--space-4);
   background-color: var(--color-surface);
-  color: var(--color-text);
+  color: var(--color-on-bg);
   font-size: 13px;
   line-height: 1.4;
-  transition: background-color var(--duration-fast) var(--ease-out);
+  transition:
+    background-color var(--dur-fast) var(--ease-enter),
+    transform var(--dur-fast) var(--ease-enter),
+    box-shadow var(--dur-fast) var(--ease-enter);
 }
 
 .kz-chip:hover:not(:disabled) {
-  background-color: var(--color-surface-hover);
+  background-color: var(--color-primary-container);
+  box-shadow: var(--shadow-popover);
+  transform: translateY(-1px);
+}
+
+.kz-chip:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 .kz-chip-sub {
   display: block;
-  margin-top: 2px;
+  margin-top: 3px;
   font-size: 12px;
   color: var(--color-text-secondary);
 }
 
-/* Chat view */
+/* ===== Chat View — MAU-53 Option B: Single-Column Rows ===== */
 .kz-chat-scroll-wrap {
   position: relative;
   flex: 1;
@@ -868,7 +1240,8 @@ button:disabled {
 .kz-chat-scroll {
   flex: 1;
   overflow-y: auto;
-  padding: var(--space-6) var(--space-4) var(--space-8);
+  overflow-x: hidden;
+  padding: var(--space-5) var(--space-4) var(--space-8);
 }
 
 .kz-chat-column {
@@ -880,44 +1253,92 @@ button:disabled {
   gap: var(--space-6);
 }
 
-.kz-msg-user-wrap {
+.kz-msg-row {
   display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: var(--space-1);
+  align-items: flex-start;
+  gap: var(--space-3);
+  width: 100%;
+  padding: var(--space-2) var(--space-2);
+  border-radius: var(--radius-lg);
 }
 
-.kz-msg-user-bubble {
-  max-width: 82%;
-  padding: 10px 16px;
+.kz-msg-row-user {
   background-color: var(--color-surface);
-  color: var(--color-text);
+  padding: var(--space-4);
+}
+
+.kz-msg-avatar {
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: var(--fw-semibold);
+}
+
+.kz-msg-avatar-user {
+  background-color: var(--brand-100);
+  color: var(--brand-700);
+}
+
+.kz-msg-avatar-mark {
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.kz-msg-content-col {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.kz-msg-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.kz-msg-sender {
+  font-size: 13px;
+  font-weight: var(--fw-semibold);
+  color: var(--color-on-bg);
+}
+
+.kz-msg-badge {
+  font-size: 11px;
+  font-weight: var(--fw-medium);
+  padding: 1px 7px;
+  border-radius: var(--radius-full);
+  background-color: var(--color-primary-container);
+  color: var(--color-primary);
+}
+
+.kz-msg-time {
+  font-size: 11px;
+  color: var(--color-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.kz-msg-user-text {
+  color: var(--color-on-bg);
   font-size: 15px;
-  line-height: 1.5;
+  line-height: 1.55;
   white-space: pre-wrap;
   word-break: break-word;
 }
 
-.kz-msg-assistant-wrap {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--space-2);
-  width: 100%;
-}
-
-.kz-msg-assistant-header {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--color-text-secondary);
-}
-
 .kz-msg-assistant-body {
   width: 100%;
-  color: var(--color-text);
+  color: var(--color-on-bg);
   font-size: 15px;
   line-height: 1.65;
   word-break: break-word;
@@ -927,14 +1348,13 @@ button:disabled {
   display: flex;
   align-items: center;
   gap: var(--space-1);
-  opacity: 0.72;
-  transition: opacity var(--duration-fast) var(--ease-out);
+  flex-wrap: wrap;
+  opacity: 0.78;
+  transition: opacity var(--dur-fast) var(--ease-enter);
 }
 
-.kz-msg-user-wrap:hover .kz-msg-actions,
-.kz-msg-user-wrap:focus-within .kz-msg-actions,
-.kz-msg-assistant-wrap:hover .kz-msg-actions,
-.kz-msg-assistant-wrap:focus-within .kz-msg-actions {
+.kz-msg-row:hover .kz-msg-actions,
+.kz-msg-row:focus-within .kz-msg-actions {
   opacity: 1;
 }
 
@@ -942,57 +1362,84 @@ button:disabled {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 26px;
-  padding: 0 8px;
+  min-height: 32px;
+  padding: 0 9px;
   font-size: 12px;
+  font-weight: var(--fw-medium);
+  white-space: nowrap;
   color: var(--color-text-secondary);
-  transition: background-color var(--duration-fast) var(--ease-out),
-    color var(--duration-fast) var(--ease-out);
+  transition:
+    background-color var(--dur-fast) var(--ease-enter),
+    color var(--dur-fast) var(--ease-enter),
+    transform var(--dur-micro) var(--ease-enter);
 }
 
 .kz-msg-action-btn:hover:not(:disabled) {
-  background-color: var(--color-surface);
-  color: var(--color-text);
+  background-color: var(--color-surface-hover);
+  color: var(--color-on-bg);
 }
 
-.kz-typing-dots {
+.kz-msg-action-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+/* Motion #18: Like / Dislike toggle */
+.kz-like-btn.is-selected {
+  color: var(--color-primary);
+  background-color: var(--color-primary-container);
+}
+
+.kz-like-btn.is-selected-neg {
+  color: var(--color-danger);
+  background-color: var(--color-danger-soft);
+}
+
+/* Motion #14: Shimmer text ("Thinking…") */
+.kz-thinking-row {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 6px 0;
+  padding: 4px 0;
 }
 
-.kz-typing-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background-color: var(--color-text-secondary);
-  animation: kz-bounce 1.2s ease-in-out infinite;
+.kz-shimmer-text {
+  font-size: 14px;
+  font-weight: var(--fw-medium);
+  background: linear-gradient(
+    90deg,
+    var(--color-text-secondary) 0%,
+    var(--color-primary) 50%,
+    var(--color-text-secondary) 100%
+  );
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: kz-text-shimmer 1.4s var(--ease-move) infinite;
 }
 
-.kz-typing-dot:nth-child(2) {
-  animation-delay: 0.16s;
-}
-
-.kz-typing-dot:nth-child(3) {
-  animation-delay: 0.32s;
-}
-
-@keyframes kz-bounce {
-  0%, 80%, 100% {
-    opacity: 0.35;
-    transform: translateY(0);
-  }
-  40% {
-    opacity: 1;
-    transform: translateY(-2px);
-  }
+@keyframes kz-text-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
 }
 
 .kz-stopped-label {
+  margin-top: var(--space-2);
   font-size: 12px;
   color: var(--color-text-secondary);
   font-style: italic;
+}
+
+.kz-error-card {
+  margin-top: var(--space-2);
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+
+.kz-error-card-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
 }
 
 .kz-jump-btn {
@@ -1003,14 +1450,16 @@ button:disabled {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 32px;
-  padding: 0 12px;
+  min-height: 36px;
+  padding: 0 14px;
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--fw-medium);
+  white-space: nowrap;
   background-color: var(--color-surface-elevated);
-  color: var(--color-text);
+  color: var(--color-on-bg);
   box-shadow: var(--shadow-popover);
   z-index: 10;
+  animation: kz-popover-in var(--dur-base) var(--ease-enter);
 }
 
 /* Markdown prose */
@@ -1031,7 +1480,7 @@ button:disabled {
 .kz-md h3,
 .kz-md h4 {
   margin: var(--space-5) 0 var(--space-2);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   letter-spacing: -0.015em;
   line-height: 1.3;
 }
@@ -1050,21 +1499,25 @@ button:disabled {
   margin-bottom: 4px;
 }
 
+/* Hanging quotation marks outside text */
 .kz-md blockquote {
   margin: var(--space-3) 0;
   padding: 4px 0 4px var(--space-4);
-  border-left: 2px solid var(--color-border-strong);
+  border-left: 2px solid var(--brand-300);
   color: var(--color-text-secondary);
+  hanging-punctuation: first last;
 }
 
 .kz-md a {
-  color: var(--color-accent);
+  color: var(--color-primary);
   text-decoration: underline;
   text-underline-offset: 2px;
 }
 
+/* Slashed zeros in code */
 .kz-md :not(pre) > code {
   font-family: var(--font-mono);
+  font-variant-numeric: slashed-zero;
   font-size: 13px;
   padding: 2px 5px;
   background-color: var(--color-surface);
@@ -1076,6 +1529,8 @@ button:disabled {
   border-collapse: collapse;
   margin: var(--space-3) 0;
   font-size: 13px;
+  display: block;
+  overflow-x: auto;
 }
 
 .kz-md th,
@@ -1087,7 +1542,7 @@ button:disabled {
 
 .kz-md th {
   background-color: var(--color-surface);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
 }
 
 /* Code block */
@@ -1101,7 +1556,7 @@ button:disabled {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  height: 32px;
+  height: 36px;
   padding: 0 var(--space-3);
   background-color: var(--color-code-header);
   font-size: 12px;
@@ -1117,14 +1572,16 @@ button:disabled {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 24px;
-  padding: 0 8px;
+  height: 28px;
+  padding: 0 9px;
   font-size: 12px;
+  white-space: nowrap;
   color: var(--color-text-secondary);
+  transition: background-color var(--dur-fast) var(--ease-enter), color var(--dur-fast) var(--ease-enter);
 }
 
 .kz-code-copy:hover {
-  color: var(--color-text);
+  color: var(--color-on-bg);
   background-color: var(--color-surface-active);
 }
 
@@ -1133,12 +1590,13 @@ button:disabled {
   padding: var(--space-3) var(--space-4);
   overflow-x: auto;
   font-family: var(--font-mono);
+  font-variant-numeric: slashed-zero tabular-nums;
   font-size: 13px;
   line-height: 1.55;
-  color: var(--color-text);
+  color: var(--color-on-bg);
 }
 
-/* Composer */
+/* ===== Composer (MAU-53 composer.html) ===== */
 .kz-composer-dock {
   padding: var(--space-2) var(--space-4) var(--space-4);
   background-color: var(--color-bg);
@@ -1156,11 +1614,52 @@ button:disabled {
 .kz-composer-card {
   background-color: var(--color-surface);
   padding: var(--space-3) var(--space-3) var(--space-2);
+  box-shadow: 0 2px 12px var(--color-shadow-sm);
+  transition: box-shadow var(--dur-fast) var(--ease-enter);
 }
 
 .kz-composer-card:focus-within {
-  outline: 2px solid var(--color-accent);
+  box-shadow: var(--shadow-focus-halo);
+  outline: var(--focus-ring);
   outline-offset: 1px;
+}
+
+.kz-attachment-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding-bottom: var(--space-2);
+}
+
+.kz-attachment-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px 5px 10px;
+  background-color: var(--color-surface-elevated);
+  font-size: 12px;
+  font-weight: var(--fw-medium);
+  color: var(--color-on-surface);
+  max-width: 240px;
+}
+
+.kz-attachment-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kz-attachment-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  color: var(--color-text-secondary);
+}
+
+.kz-attachment-remove:hover {
+  color: var(--color-danger);
 }
 
 .kz-composer-textarea {
@@ -1170,10 +1669,10 @@ button:disabled {
   resize: none;
   border: none;
   background: transparent;
-  color: var(--color-text);
+  color: var(--color-on-bg);
   font-size: 15px;
   line-height: 1.5;
-  padding: 2px 4px;
+  padding: 4px 6px;
   overflow-y: auto;
 }
 
@@ -1196,43 +1695,143 @@ button:disabled {
 .kz-composer-left {
   display: flex;
   align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+/* Motion #5: Plus reveal menu growing from trigger button */
+.kz-plus-wrap {
+  position: relative;
+}
+
+.kz-plus-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--tap-area-min);
+  height: var(--tap-area-min);
+  background-color: var(--color-surface-elevated);
+  color: var(--color-on-surface);
+  transition:
+    background-color var(--dur-fast) var(--ease-enter),
+    transform var(--dur-micro) var(--ease-enter);
+}
+
+.kz-plus-btn:hover:not(:disabled) {
+  background-color: var(--color-surface-hover);
+}
+
+.kz-plus-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.kz-plus-icon {
+  transition: transform var(--dur-base) var(--ease-enter);
+}
+
+.kz-plus-btn.is-open .kz-plus-icon {
+  transform: rotate(45deg);
+}
+
+.kz-plus-menu {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  min-width: 224px;
+  padding: var(--space-2);
+  background-color: var(--color-surface-elevated);
+  box-shadow: var(--shadow-popover);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  z-index: 40;
+  transform-origin: bottom left;
+  animation: kz-menu-up var(--dur-base) var(--ease-enter);
+}
+
+@keyframes kz-menu-up {
+  from {
+    opacity: 0;
+    transform: scale(0.94) translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.kz-menu-item {
+  display: flex;
+  align-items: center;
   gap: var(--space-3);
+  width: 100%;
+  min-height: var(--tap-area-min);
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-lg);
+  color: var(--color-on-surface);
+  font-size: 13px;
+  font-weight: var(--fw-medium);
+  white-space: nowrap;
+  text-align: left;
+  transition:
+    background-color var(--dur-fast) var(--ease-enter),
+    transform var(--dur-micro) var(--ease-enter);
+}
+
+.kz-menu-item:hover {
+  background-color: var(--color-surface-hover);
+}
+
+.kz-menu-item:active {
+  transform: scale(0.97);
+}
+
+.kz-menu-item.is-danger {
+  color: var(--color-danger);
 }
 
 .kz-switch-btn {
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
-  padding: 4px 8px;
-  font-size: 12px;
-  font-weight: 500;
+  min-height: var(--tap-area-min);
+  padding: 0 10px;
+  font-size: 13px;
+  font-weight: var(--fw-medium);
+  white-space: nowrap;
   color: var(--color-text-secondary);
-  transition: background-color var(--duration-fast) var(--ease-out),
-    color var(--duration-fast) var(--ease-out);
+  transition:
+    background-color var(--dur-fast) var(--ease-enter),
+    color var(--dur-fast) var(--ease-enter),
+    transform var(--dur-micro) var(--ease-enter);
 }
 
 .kz-switch-btn:hover:not(:disabled) {
   background-color: var(--color-surface-hover);
-  color: var(--color-text);
+  color: var(--color-on-bg);
+}
+
+.kz-switch-btn:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 .kz-switch-btn[aria-checked="true"] {
-  color: var(--color-accent);
-  background-color: var(--color-accent-soft);
+  color: var(--color-primary);
+  background-color: var(--color-primary-container);
 }
 
 .kz-switch-track {
   position: relative;
   width: 30px;
   height: 18px;
-  border-radius: 999px;
+  border-radius: var(--radius-full);
   background-color: var(--color-border-strong);
-  transition: background-color var(--duration-fast) var(--ease-out);
+  transition: background-color var(--dur-fast) var(--ease-enter);
   flex-shrink: 0;
 }
 
 .kz-switch-btn[aria-checked="true"] .kz-switch-track {
-  background-color: var(--color-accent);
+  background-color: var(--color-primary);
 }
 
 .kz-switch-thumb {
@@ -1241,9 +1840,9 @@ button:disabled {
   left: 2px;
   width: 14px;
   height: 14px;
-  border-radius: 50%;
+  border-radius: var(--radius-full);
   background-color: #FFFFFF;
-  transition: transform var(--duration-fast) var(--ease-out);
+  transition: transform var(--dur-fast) var(--ease-move);
 }
 
 .kz-switch-btn[aria-checked="true"] .kz-switch-thumb {
@@ -1254,16 +1853,23 @@ button:disabled {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
-  background-color: var(--color-accent);
-  color: #FFFFFF;
-  transition: background-color var(--duration-fast) var(--ease-out),
-    opacity var(--duration-fast) var(--ease-out);
+  width: var(--tap-area-min);
+  height: var(--tap-area-min);
+  background-color: var(--color-primary);
+  color: var(--color-on-primary);
+  flex-shrink: 0;
+  transition:
+    background-color var(--dur-fast) var(--ease-enter),
+    opacity var(--dur-fast) var(--ease-enter),
+    transform var(--dur-micro) var(--ease-enter);
 }
 
 .kz-send-btn:hover:not(:disabled) {
-  background-color: var(--color-accent-hover);
+  background-color: var(--brand-700);
+}
+
+.kz-send-btn:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 .kz-send-btn:disabled {
@@ -1273,8 +1879,12 @@ button:disabled {
 }
 
 .kz-stop-btn {
-  background-color: var(--color-text);
-  color: var(--color-bg);
+  background-color: var(--color-error-500);
+  color: #FFFFFF;
+}
+
+.kz-stop-btn:hover:not(:disabled) {
+  background-color: var(--color-error-700);
 }
 
 .kz-composer-hint {
@@ -1298,12 +1908,13 @@ button:disabled {
 .kz-modal-card {
   width: 100%;
   max-width: 560px;
-  max-height: calc(100vh - 32px);
+  max-height: calc(100svh - 32px);
   display: flex;
   flex-direction: column;
   background-color: var(--color-surface-elevated);
   box-shadow: var(--shadow-dialog);
   overflow: hidden;
+  animation: kz-popover-in var(--dur-base) var(--ease-enter);
 }
 
 .kz-modal-card-sm {
@@ -1315,18 +1926,17 @@ button:disabled {
   align-items: center;
   justify-content: space-between;
   padding: var(--space-4) var(--space-6);
-  border-bottom: 1px solid var(--color-border);
 }
 
 .kz-modal-title {
   margin: 0;
   font-size: 16px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   letter-spacing: -0.015em;
 }
 
 .kz-modal-body {
-  padding: var(--space-5) var(--space-6);
+  padding: var(--space-2) var(--space-6) var(--space-5);
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -1339,7 +1949,6 @@ button:disabled {
   justify-content: flex-end;
   gap: var(--space-2);
   padding: var(--space-4) var(--space-6);
-  border-top: 1px solid var(--color-border);
 }
 
 .kz-settings-section {
@@ -1350,10 +1959,10 @@ button:disabled {
 
 .kz-settings-heading {
   margin: 0;
-  font-size: 12px;
-  font-weight: 600;
+  font-size: var(--type-overline);
+  font-weight: var(--fw-medium);
   text-transform: uppercase;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.08em;
   color: var(--color-text-secondary);
 }
 
@@ -1362,6 +1971,7 @@ button:disabled {
   align-items: center;
   justify-content: space-between;
   gap: var(--space-4);
+  flex-wrap: wrap;
 }
 
 .kz-settings-desc {
@@ -1392,37 +2002,40 @@ button:disabled {
   font-size: 13px;
 }
 
+/* Motion #17: Toast open */
 .kz-toast {
   position: fixed;
   bottom: var(--space-5);
   right: var(--space-5);
-  padding: 8px 14px;
-  background-color: var(--color-text);
+  padding: 10px 16px;
+  background-color: var(--color-on-bg);
   color: var(--color-bg);
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--fw-medium);
+  box-shadow: var(--shadow-popover);
   z-index: 80;
+  animation: kz-menu-up var(--dur-base) var(--ease-enter);
 }
 
-/* Responsive narrow windows (mobile / compact desktop split) */
+/* Responsive narrow windows (down to 320px, zero horizontal scroll) */
 @media (max-width: 768px) {
   .kz-sidebar {
     position: fixed;
     top: 0;
     left: 0;
     bottom: 0;
-    width: 280px;
-    min-width: 280px;
+    width: min(280px, 86vw);
+    min-width: min(280px, 86vw);
     transform: translateX(0);
     box-shadow: var(--shadow-dialog);
   }
 
   .kz-sidebar.is-collapsed {
-    width: 280px;
-    min-width: 280px;
+    width: min(280px, 86vw);
+    min-width: min(280px, 86vw);
     transform: translateX(-100%);
-    opacity: 1;
     pointer-events: none;
+    padding-inline: var(--space-3);
   }
 
   .kz-sidebar-backdrop {
@@ -1449,11 +2062,29 @@ button:disabled {
     padding: var(--space-6);
   }
 
-  .kz-msg-user-bubble {
-    max-width: 92%;
-  }
-
   .kz-welcome-title {
     font-size: 24px;
+  }
+
+  .kz-msg-row-user {
+    padding: var(--space-3);
+  }
+}
+
+/* No hover effects on touch screens */
+@media (hover: none) and (pointer: coarse) {
+  .kz-btn-primary:hover:not(:disabled),
+  .kz-btn-secondary:hover:not(:disabled),
+  .kz-btn-ghost:hover:not(:disabled),
+  .kz-icon-btn:hover:not(:disabled),
+  .kz-chat-row:hover,
+  .kz-project-item:hover,
+  .kz-chip:hover:not(:disabled),
+  .kz-msg-action-btn:hover:not(:disabled),
+  .kz-plus-btn:hover:not(:disabled),
+  .kz-menu-item:hover,
+  .kz-switch-btn:hover:not(:disabled) {
+    transform: none;
+    box-shadow: none;
   }
 }

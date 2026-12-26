@@ -3,6 +3,15 @@ import { getKaizenBackend } from '../lib/api';
 import { listenForDesktopDeepLinks } from '../lib/deepLink';
 import { getKaizenEnv, isTauriRuntime } from '../lib/env';
 import { friendlyErrorMessage } from '../lib/errors';
+import {
+  clearWorkspaceState,
+  createProjectId,
+  emptyWorkspaceState,
+  loadWorkspaceState,
+  saveWorkspaceState,
+  type LocalWorkspaceState,
+  type MessageFeedbackValue,
+} from '../lib/localWorkspace';
 import { stripReasoningTags } from '../lib/sanitize';
 import { applyTheme, watchSystemTheme } from '../lib/theme';
 import type {
@@ -16,7 +25,7 @@ import type {
 } from '../types';
 import { AuthScreen } from './AuthScreen';
 import { ChatView } from './ChatView';
-import { Composer } from './Composer';
+import { Composer, type ComposerAttachment } from './Composer';
 import { ConfirmDialog } from './ConfirmDialog';
 import { OfflineBanner } from './OfflineBanner';
 import { SettingsDialog } from './SettingsDialog';
@@ -61,6 +70,11 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
   const [deletingChat, setDeletingChat] = useState(false);
 
   const [draft, setDraft] = useState('');
+  const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
+  const [workspaceState, setWorkspaceState] = useState<LocalWorkspaceState>(
+    () => emptyWorkspaceState(),
+  );
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [thinkLonger, setThinkLonger] = useState(false);
   const [streamingMessageId, setStreamingMessageId] = useState<string | null>(null);
   const [pendingStream, setPendingStream] = useState(false);
@@ -85,6 +99,37 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
   }, [streamingMessageId]);
 
   const isStreamActive = Boolean(streamingMessageId) || pendingStream;
+  const pinnedChatIds = useMemo(
+    () => new Set(workspaceState.pinnedChatIds),
+    [workspaceState.pinnedChatIds],
+  );
+  const streamingChatId = useMemo(() => {
+    if (!isStreamActive) return null;
+    return activeChatId;
+  }, [isStreamActive, activeChatId]);
+
+  const mutateWorkspace = useCallback(
+    (updater: (prev: LocalWorkspaceState) => LocalWorkspaceState) => {
+      setWorkspaceState((prev) => {
+        const next = updater(prev);
+        if (session?.user.id) {
+          saveWorkspaceState(session.user.id, next);
+        }
+        return next;
+      });
+    },
+    [session?.user.id],
+  );
+
+  // Hydrate user-scoped local v2 workspace state whenever user changes
+  useEffect(() => {
+    if (!session?.user.id) {
+      setWorkspaceState(emptyWorkspaceState());
+      setActiveProjectId(null);
+      return;
+    }
+    setWorkspaceState(loadWorkspaceState(session.user.id));
+  }, [session?.user.id]);
 
   const showToast = useCallback((msg: string) => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -263,15 +308,105 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
     cancelActiveStream(true);
   }, [cancelActiveStream]);
 
+  const handleDraftChange = useCallback(
+    (value: string) => {
+      setDraft(value);
+      const key = activeChatIdRef.current ?? '__new__';
+      if (session?.user.id) {
+        mutateWorkspace((prev) => ({
+          ...prev,
+          drafts: value ? { ...prev.drafts, [key]: value } : Object.fromEntries(Object.entries(prev.drafts).filter(([k]) => k !== key)),
+        }));
+      }
+    },
+    [session?.user.id, mutateWorkspace],
+  );
+
+  const handleTogglePinChat = useCallback(
+    (chatId: string) => {
+      mutateWorkspace((prev) => {
+        const exists = prev.pinnedChatIds.includes(chatId);
+        return {
+          ...prev,
+          pinnedChatIds: exists
+            ? prev.pinnedChatIds.filter((id) => id !== chatId)
+            : [chatId, ...prev.pinnedChatIds],
+        };
+      });
+    },
+    [mutateWorkspace],
+  );
+
+  const handleCreateProject = useCallback(
+    (name: string) => {
+      const id = createProjectId();
+      mutateWorkspace((prev) => ({
+        ...prev,
+        projects: [
+          ...prev.projects,
+          { id, name, created_at: new Date().toISOString() },
+        ],
+      }));
+      showToast(`Project “${name}” created`);
+    },
+    [mutateWorkspace, showToast],
+  );
+
+  const handleDeleteProject = useCallback(
+    (projectId: string) => {
+      mutateWorkspace((prev) => {
+        const nextMap = { ...prev.chatProjectMap };
+        for (const [chatId, pid] of Object.entries(nextMap)) {
+          if (pid === projectId) delete nextMap[chatId];
+        }
+        return {
+          ...prev,
+          projects: prev.projects.filter((p) => p.id !== projectId),
+          chatProjectMap: nextMap,
+        };
+      });
+      setActiveProjectId((cur) => (cur === projectId ? null : cur));
+    },
+    [mutateWorkspace],
+  );
+
+  const handleAssignChatProject = useCallback(
+    (chatId: string, projectId: string | null) => {
+      mutateWorkspace((prev) => {
+        const nextMap = { ...prev.chatProjectMap };
+        if (projectId) nextMap[chatId] = projectId;
+        else delete nextMap[chatId];
+        return { ...prev, chatProjectMap: nextMap };
+      });
+    },
+    [mutateWorkspace],
+  );
+
+  const handleMessageFeedback = useCallback(
+    (messageId: string, value: MessageFeedbackValue) => {
+      mutateWorkspace((prev) => {
+        const nextFeedback = { ...prev.messageFeedback };
+        if (nextFeedback[messageId] === value) {
+          delete nextFeedback[messageId];
+        } else {
+          nextFeedback[messageId] = value;
+        }
+        return { ...prev, messageFeedback: nextFeedback };
+      });
+    },
+    [mutateWorkspace],
+  );
+
   const handleNewChat = useCallback(() => {
     cancelActiveStream(false);
     setActiveChatId(null);
     setMessages([]);
-    setDraft('');
+    setAttachments([]);
+    setDraft(workspaceState.drafts['__new__'] ?? '');
     if (isNarrowViewport()) {
       setSidebarCollapsed(true);
     }
-  }, [cancelActiveStream]);
+  }, [cancelActiveStream, workspaceState.drafts]);
 
   const handleToggleSidebar = useCallback(() => {
     setSidebarCollapsed((prev) => {
@@ -291,6 +426,8 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
       }
       cancelActiveStream(false);
       setActiveChatId(chatId);
+      setAttachments([]);
+      setDraft(workspaceState.drafts[chatId] ?? '');
       setMessagesLoading(true);
       if (isNarrowViewport()) setSidebarCollapsed(true);
       try {
@@ -308,7 +445,7 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
         }
       }
     },
-    [backend, messages.length, cancelActiveStream],
+    [backend, messages.length, cancelActiveStream, workspaceState.drafts],
   );
 
   // Global keyboard shortcuts
@@ -579,11 +716,30 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
   );
 
   const handleSend = useCallback(async () => {
-    const prompt = draft.trim();
-    if (!prompt || isStreamActive || isOffline || rateLimit) return;
+    const rawPrompt = draft.trim();
+    const hasAttachments = attachments.length > 0;
+    if ((!rawPrompt && !hasAttachments) || isStreamActive || isOffline || rateLimit) return;
+
+    const attachmentBlock = hasAttachments
+      ? attachments
+          .map((file) => `\n\n---\nAttached file: ${file.name}\n\`\`\`\n${file.content}\n\`\`\``)
+          .join('')
+      : '';
+    const baseText = rawPrompt || 'Please review the attached file(s).';
+    const prompt = `${baseText}${attachmentBlock}`.slice(0, 16000);
+    const draftKey = activeChatIdRef.current ?? '__new__';
+
     setDraft('');
+    setAttachments([]);
+    if (session?.user.id) {
+      mutateWorkspace((prev) => {
+        const nextDrafts = { ...prev.drafts };
+        delete nextDrafts[draftKey];
+        return { ...prev, drafts: nextDrafts };
+      });
+    }
     await runStream({ prompt });
-  }, [draft, isStreamActive, isOffline, rateLimit, runStream]);
+  }, [draft, attachments, isStreamActive, isOffline, rateLimit, session?.user.id, mutateWorkspace, runStream]);
 
   const handleSelectStarterPrompt = useCallback(
     async (prompt: string) => {
@@ -757,7 +913,7 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
   const composerElement = (
     <Composer
       value={draft}
-      onChange={setDraft}
+      onChange={handleDraftChange}
       onSend={() => void handleSend()}
       onStop={handleStop}
       isStreaming={isStreamActive}
@@ -765,6 +921,15 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
       thinkLonger={thinkLonger}
       onToggleThinkLonger={handleToggleThinkLonger}
       rateLimit={rateLimit}
+      attachments={attachments}
+      onAddAttachment={(att) => setAttachments((prev) => [...prev, att])}
+      onRemoveAttachment={(id) =>
+        setAttachments((prev) => prev.filter((item) => item.id !== id))
+      }
+      onClearDraft={() => {
+        handleDraftChange('');
+        setAttachments([]);
+      }}
       autoFocus={showWelcome}
     />
   );
@@ -774,6 +939,11 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
       <Sidebar
         chats={chats}
         activeChatId={activeChatId}
+        streamingChatId={streamingChatId}
+        pinnedChatIds={pinnedChatIds}
+        projects={workspaceState.projects}
+        chatProjectMap={workspaceState.chatProjectMap}
+        activeProjectId={activeProjectId}
         searchQuery={searchQuery}
         extraMatchedIds={messageMatchedIds}
         collapsed={sidebarCollapsed}
@@ -784,6 +954,11 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
         onSelectChat={(id) => void handleSelectChat(id)}
         onSearchChange={setSearchQuery}
         onRenameChat={handleRenameChat}
+        onTogglePinChat={handleTogglePinChat}
+        onCreateProject={handleCreateProject}
+        onDeleteProject={handleDeleteProject}
+        onSelectProject={setActiveProjectId}
+        onAssignChatProject={handleAssignChatProject}
         onRequestDeleteChat={setPendingDeleteChat}
         onToggleCollapse={handleToggleSidebar}
         onOpenSettings={() => setSettingsOpen(true)}
@@ -820,9 +995,12 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
               streamingMessageId={streamingMessageId}
               isPendingStream={pendingStream}
               isOffline={isOffline}
+              userDisplayName={session.user.display_name || 'You'}
+              messageFeedback={workspaceState.messageFeedback}
               onStop={handleStop}
               onRegenerate={() => void handleRegenerate()}
               onCopyMessage={handleCopyMessage}
+              onFeedback={handleMessageFeedback}
             />
             <div className="kz-composer-dock">{composerElement}</div>
           </>
@@ -857,9 +1035,17 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
           setChats([]);
           setMessages([]);
           setActiveChatId(null);
+          mutateWorkspace((prev) => ({
+            ...prev,
+            pinnedChatIds: [],
+            chatProjectMap: {},
+            drafts: {},
+          }));
         }}
         onDeleteAccount={async () => {
+          const uid = session.user.id;
           await backend.deleteAccount();
+          clearWorkspaceState(uid);
           setSession(null);
         }}
       />

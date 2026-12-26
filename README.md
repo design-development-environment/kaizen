@@ -1,2 +1,2 @@
 # kaizen
-Kaizen v0.1 — simple, fast AI chat app (web + Tauri v2 desktop) powered by Hoshi (NVIDIA Nemotron)
+Kaizen v2 — calm, fast AI chat app (web + Tauri v2 desktop) powered by Hoshi, Kaizen's assistant.

@@ -182,8 +182,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
         {visibleError ? (
           <Squircle
+            key={visibleError}
             cornerRadius={12}
-            className="kz-banner kz-banner-error"
+            className="kz-banner kz-banner-error kz-error-shake"
             style={{ marginBottom: 16 }}
             role="alert"
           >
@@ -305,7 +306,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         <p className="kz-auth-footnote">
           {tab === 'signup'
             ? 'Private test build — email confirmation is disabled.'
-            : 'Built with NVIDIA Nemotron.'}
+            : 'Powered by Hoshi, Kaizen’s assistant.'}
         </p>
       </Squircle>
     </main>

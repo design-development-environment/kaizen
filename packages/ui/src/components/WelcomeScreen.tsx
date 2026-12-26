@@ -28,8 +28,8 @@ const STARTER_PROMPTS = [
   },
   {
     title: 'Meet Hoshi',
-    sub: 'Learn what this assistant is built on',
-    prompt: 'Who are you and what model are you built on?',
+    sub: 'Learn how Kaizen’s assistant can help',
+    prompt: 'Who are you and how can you help?',
   },
 ];
 

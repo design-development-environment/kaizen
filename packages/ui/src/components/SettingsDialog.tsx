@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { LogOut, Trash2, X } from 'lucide-react';
+import { Check, LogOut, Trash2, X } from 'lucide-react';
 import type { ThemeMode, UserProfile, UserSettings } from '../types';
 import { ConfirmDialog } from './ConfirmDialog';
 import { Squircle } from './Squircle';
@@ -34,7 +34,9 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
   const [nameDraft, setNameDraft] = useState(user.display_name);
   const [instructionsDraft, setInstructionsDraft] = useState(settings.custom_instructions);
   const [savingProfile, setSavingProfile] = useState(false);
+  const [profileSaved, setProfileSaved] = useState(false);
   const [savingInstructions, setSavingInstructions] = useState(false);
+  const [instructionsSaved, setInstructionsSaved] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [confirmClearChats, setConfirmClearChats] = useState(false);
   const [confirmDeleteAccount, setConfirmDeleteAccount] = useState(false);
@@ -45,6 +47,8 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
       setNameDraft(user.display_name);
       setInstructionsDraft(settings.custom_instructions);
       setFeedback(null);
+      setProfileSaved(false);
+      setInstructionsSaved(false);
     }
   }, [open, user.display_name, settings.custom_instructions]);
 
@@ -73,9 +77,12 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
     const trimmed = nameDraft.trim();
     if (!trimmed) return;
     setSavingProfile(true);
+    setProfileSaved(false);
     try {
       await onSaveProfile(trimmed);
+      setProfileSaved(true);
       showSaved('Name saved');
+      setTimeout(() => setProfileSaved(false), 1800);
     } finally {
       setSavingProfile(false);
     }
@@ -83,9 +90,12 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
 
   const handleInstructionsSave = async () => {
     setSavingInstructions(true);
+    setInstructionsSaved(false);
     try {
       await onSaveInstructions(instructionsDraft.slice(0, MAX_INSTRUCTIONS));
+      setInstructionsSaved(true);
       showSaved('Custom instructions saved');
+      setTimeout(() => setInstructionsSaved(false), 1800);
     } finally {
       setSavingInstructions(false);
     }
@@ -200,10 +210,13 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                     inline
                     cornerRadius={10}
                     className="kz-btn kz-btn-primary"
-                    disabled={savingProfile || !nameDraft.trim() || nameDraft.trim() === user.display_name}
+                    disabled={savingProfile || (!profileSaved && (!nameDraft.trim() || nameDraft.trim() === user.display_name))}
                     onClick={() => void handleProfileSave()}
                   >
-                    {savingProfile ? 'Saving…' : 'Save'}
+                    <span className="kz-swap-label">
+                      {profileSaved ? <Check size={14} /> : null}
+                      <span>{savingProfile ? 'Saving…' : profileSaved ? 'Saved' : 'Save'}</span>
+                    </span>
                   </Squircle>
                 </div>
               </div>
@@ -260,10 +273,19 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                   inline
                   cornerRadius={10}
                   className="kz-btn kz-btn-secondary"
-                  disabled={savingInstructions || instructionsDraft === settings.custom_instructions}
+                  disabled={savingInstructions || (!instructionsSaved && instructionsDraft === settings.custom_instructions)}
                   onClick={() => void handleInstructionsSave()}
                 >
-                  {savingInstructions ? 'Saving…' : 'Save instructions'}
+                  <span className="kz-swap-label">
+                    {instructionsSaved ? <Check size={14} /> : null}
+                    <span>
+                      {savingInstructions
+                        ? 'Saving…'
+                        : instructionsSaved
+                          ? 'Saved'
+                          : 'Save instructions'}
+                    </span>
+                  </span>
                 </Squircle>
               </div>
             </section>
@@ -311,10 +333,10 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
             <section className="kz-settings-section" aria-label="About Kaizen">
               <h3 className="kz-settings-heading">About</h3>
               <Squircle cornerRadius={12} className="kz-about-box">
-                <strong>Kaizen v0.1</strong>
-                <span style={{ color: 'var(--color-text-secondary)' }}>Model: Hoshi</span>
+                <strong>Kaizen v2</strong>
+                <span style={{ color: 'var(--color-text-secondary)' }}>Assistant: Hoshi</span>
                 <span style={{ color: 'var(--color-text-secondary)' }}>
-                  Built with NVIDIA Nemotron
+                  Kaizen’s private assistant
                 </span>
               </Squircle>
             </section>

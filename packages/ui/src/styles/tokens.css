@@ -1,39 +1,126 @@
-/* Kaizen v0.1 — macOS 15 Sequoia flat design tokens.
- * No Liquid Glass, no gradients, no glassy blur. */
+/* Kaizen v2 Design Tokens — generated from kaizen-v2.tokens.json (MAU-48, commit ccea1ab on branch v2).
+ * Light and dark variants are complete, parallel sets.
+ * Eased single-hue gradients only. Motion <= 300ms with custom curves saved as tokens. */
 
 :root {
   color-scheme: light;
 
-  /* Core palette (Light) */
+  /* Background & surfaces */
   --color-bg: #FFFFFF;
-  --color-sidebar: #F5F5F7;
-  --color-surface: #F5F5F7;
-  --color-surface-hover: #EBEBEF;
-  --color-surface-active: #E2E2E7;
+  --color-bg-secondary: #F5F5F7;
+  --color-surface: #FAFAFA;
   --color-surface-elevated: #FFFFFF;
+  --color-on-bg: #09090B;
+  --color-on-surface: #27272A;
+  --color-surface-border: #E4E4E7;
+  --color-shadow-sm: rgba(9, 9, 11, 0.04);
+  --color-shadow-md: rgba(9, 9, 11, 0.08);
+  --color-shadow-lg: rgba(9, 9, 11, 0.12);
+
+  /* Brand ramp (single violet hue 50–950) */
+  --brand-50: #F5F3FF;
+  --brand-100: #EFEAFF;
+  --brand-200: #DDD6FE;
+  --brand-300: #C4B5FD;
+  --brand-400: #A78BFA;
+  --brand-500: #8B5CF6;
+  --brand-600: #7C3AED;
+  --brand-700: #6D28D9;
+  --brand-800: #5B21B6;
+  --brand-900: #4C1D95;
+  --brand-950: #2E1065;
+
+  /* Semantic roles */
+  --color-primary: #7C3AED;
+  --color-primary-container: #F5F3FF;
+  --color-on-primary: #FFFFFF;
+
+  --color-error-50: #FEF2F2;
+  --color-error-100: #FEE2E2;
+  --color-error-400: #F87171;
+  --color-error-500: #EF4444;
+  --color-error-600: #E11D48;
+  --color-error-700: #B91C1C;
+  --color-error-900: #7F1D1D;
+  --color-error-container: #FEF2F2;
+  --color-on-error: #FFFFFF;
+
+  --color-success-50: #F0FDF4;
+  --color-success-100: #DCFCE7;
+  --color-success-400: #4ADE80;
+  --color-success-500: #22C55E;
+  --color-success-600: #16A34A;
+  --color-success-700: #15803D;
+  --color-success-900: #14532D;
+  --color-success-container: #F0FDF4;
+  --color-on-success: #FFFFFF;
+
+  --color-warning-50: #FFFBEB;
+  --color-warning-100: #FEF3C7;
+  --color-warning-400: #FB923C;
+  --color-warning-500: #F59E0B;
+  --color-warning-600: #D97706;
+  --color-warning-700: #B45309;
+  --color-warning-900: #78350F;
+  --color-warning-container: #FFFBEB;
+  --color-on-warning: #FFFFFF;
+
+  --color-focus-ring: #7C3AED;
+
+  /* Eased single-hue gradients only */
+  --grad-primary: linear-gradient(135deg, #C4B5FD 0%, #8B5CF6 100%);
+  --grad-surface: linear-gradient(180deg, rgba(255, 255, 255, 0.60) 0%, transparent 100%);
+  --grad-brand: linear-gradient(135deg, #A78BFA 0%, #5B21B6 100%);
+
+  /* Compatibility aliases for shared components */
+  --color-sidebar: var(--color-bg-secondary);
+  --color-surface-hover: #EFEFF2;
+  --color-surface-active: var(--color-primary-container);
   --color-code-bg: #F5F5F7;
-  --color-code-header: #EBEBEF;
-  --color-text: #1D1D1F;
-  --color-text-secondary: #6E6E73;
-  --color-border: rgba(0, 0, 0, 0.10);
-  --color-border-strong: rgba(0, 0, 0, 0.18);
-  --color-accent: #007AFF;
-  --color-accent-hover: #0066D6;
-  --color-accent-text: #FFFFFF;
-  --color-accent-soft: rgba(0, 122, 255, 0.10);
-  --color-danger: #D70015;
-  --color-danger-fill: #FF3B30;
-  --color-danger-soft: rgba(255, 59, 48, 0.10);
-  --color-warning: #9A4400;
-  --color-warning-soft: rgba(255, 149, 0, 0.12);
-  --color-success: #1D7A36;
-  --color-overlay: rgba(0, 0, 0, 0.32);
+  --color-code-header: #ECECEF;
+  --color-text: var(--color-on-bg);
+  --color-text-secondary: #686870;
+  --color-border: var(--color-surface-border);
+  --color-border-strong: #D4D4D8;
+  --color-accent: var(--color-primary);
+  --color-accent-hover: var(--brand-700);
+  --color-accent-text: var(--color-on-primary);
+  --color-accent-soft: rgba(124, 58, 237, 0.10);
+  --color-danger: var(--color-error-700);
+  --color-danger-fill: var(--color-error-500);
+  --color-danger-soft: var(--color-error-container);
+  --color-warning: var(--color-warning-700);
+  --color-warning-soft: var(--color-warning-container);
+  --color-success: var(--color-success-700);
+  --color-overlay: rgba(9, 9, 11, 0.36);
 
   /* Typography */
-  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, "Segoe UI", sans-serif;
-  --font-mono: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --font-sans: Inter, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-display: Inter, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', Menlo, Monaco, Consolas, monospace;
 
-  /* Spacing grid (4 / 8 px rhythm) */
+  --fw-regular: 400;
+  --fw-medium: 500;
+  --fw-semibold: 600;
+  --fw-bold: 700;
+
+  /* Type scale */
+  --type-display-xl: 2rem;
+  --type-display-l: 1.75rem;
+  --type-display-m: 1.375rem;
+  --type-headline-l: 1.25rem;
+  --type-headline-m: 1.125rem;
+  --type-body-l: 1rem;
+  --type-body-m: 0.875rem;
+  --type-body-s: 0.8125rem;
+  --type-label-m: 0.8125rem;
+  --type-label-s: 0.75rem;
+  --type-caption-m: 0.75rem;
+  --type-caption-s: 0.6875rem;
+  --type-overline: 0.6875rem;
+
+  /* Spacing (16-step 4px grid) */
+  --space-0: 0px;
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
@@ -43,62 +130,159 @@
   --space-8: 32px;
   --space-10: 40px;
   --space-12: 48px;
+  --space-14: 56px;
+  --space-16: 64px;
+  --space-20: 80px;
+  --space-24: 96px;
+  --space-28: 112px;
+  --space-32: 128px;
 
   /* Layout dimensions */
   --sidebar-width: 260px;
+  --sidebar-collapsed-width: 72px;
   --topbar-height: 52px;
   --reading-max-width: 740px;
+  --tap-area-min: 44px;
+  --svh: 100svh;
 
-  /* Continuous corner radii (passed to <Squircle />) */
-  --radius-sm: 8;
-  --radius-md: 12;
-  --radius-lg: 16;
-  --radius-xl: 20;
+  /* Radius tokens */
+  --radius-none: 0px;
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --radius-full: 9999px;
 
-  /* Elevation — subtle flat hairline shadow only on popovers/dialogs */
-  --shadow-popover: 0 4px 16px rgba(0, 0, 0, 0.08);
-  --shadow-dialog: 0 12px 32px rgba(0, 0, 0, 0.14);
+  /* Focus ring (never removed) */
+  --focus-ring-width: 2px;
+  --focus-ring-offset: 2px;
+  --focus-ring: 2px solid var(--color-focus-ring);
 
-  /* Motion (150–200 ms quiet ease-out) */
-  --duration-fast: 150ms;
-  --duration-normal: 180ms;
-  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  /* Soft tinted shadows */
+  --shadow-popover: 0 8px 24px var(--color-shadow-md), 0 1px 2px var(--color-shadow-sm);
+  --shadow-dialog: 0 16px 40px var(--color-shadow-lg), 0 2px 6px var(--color-shadow-sm);
+  --shadow-brand: 0 6px 18px rgba(124, 58, 237, 0.22);
+  --shadow-focus-halo: 0 0 0 4px rgba(124, 58, 237, 0.12);
+
+  /* Motion tokens (<= 300ms, custom curves saved as tokens) */
+  --dur-micro: 100ms;
+  --dur-fast: 150ms;
+  --dur-base: 200ms;
+  --dur-move: 250ms;
+  --dur-slow: 300ms;
+
+  --ease-enter: cubic-bezier(0.23, 1, 0.32, 1); /* kaizen-enter */
+  --ease-exit: cubic-bezier(0.34, 0, 0.58, 1);  /* kaizen-exit */
+  --ease-move: cubic-bezier(0.4, 0, 0.2, 1);     /* kaizen-move */
+
+  /* Compatibility aliases */
+  --duration-fast: var(--dur-fast);
+  --duration-normal: var(--dur-base);
+  --ease-out: var(--ease-enter);
 }
 
 [data-theme="dark"] {
   color-scheme: dark;
 
-  --color-bg: #1E1E1E;
-  --color-sidebar: #262626;
-  --color-surface: #2C2C2E;
-  --color-surface-hover: #363638;
-  --color-surface-active: #3F3F42;
-  --color-surface-elevated: #2C2C2E;
-  --color-code-bg: #161618;
-  --color-code-header: #262628;
-  --color-text: #F5F5F7;
-  --color-text-secondary: #A1A1A6;
-  --color-border: rgba(255, 255, 255, 0.12);
-  --color-border-strong: rgba(255, 255, 255, 0.22);
-  --color-accent: #0A84FF;
-  --color-accent-hover: #2E95FF;
-  --color-accent-text: #FFFFFF;
-  --color-accent-soft: rgba(10, 132, 255, 0.18);
-  --color-danger: #FF6961;
-  --color-danger-fill: #FF453A;
-  --color-danger-soft: rgba(255, 69, 58, 0.16);
-  --color-warning: #FFB340;
-  --color-warning-soft: rgba(255, 159, 10, 0.16);
-  --color-success: #4AD968;
-  --color-overlay: rgba(0, 0, 0, 0.56);
+  --color-bg: #09090B;
+  --color-bg-secondary: #18181B;
+  --color-surface: #141414;
+  --color-surface-elevated: #1A1A1A;
+  --color-on-bg: #F5F5F7;
+  --color-on-surface: #E4E4E7;
+  --color-surface-border: #27272A;
+  --color-shadow-sm: rgba(0, 0, 0, 0.40);
+  --color-shadow-md: rgba(0, 0, 0, 0.55);
+  --color-shadow-lg: rgba(0, 0, 0, 0.70);
 
-  --shadow-popover: 0 6px 20px rgba(0, 0, 0, 0.42);
-  --shadow-dialog: 0 16px 40px rgba(0, 0, 0, 0.55);
+  --brand-50: #2E1065;
+  --brand-100: #4C1D95;
+  --brand-200: #5B21B6;
+  --brand-300: #6D28D9;
+  --brand-400: #7C3AED;
+  --brand-500: #8B5CF6;
+  --brand-600: #A78BFA;
+  --brand-700: #C4B5FD;
+  --brand-800: #DDD6FE;
+  --brand-900: #EFEAFF;
+  --brand-950: #F5F3FF;
+
+  --color-primary: #A78BFA;
+  --color-primary-container: #2E1065;
+  --color-on-primary: #09090B;
+
+  --color-error-50: #7F1D1D;
+  --color-error-100: #B91C1C;
+  --color-error-400: #FCA5A5;
+  --color-error-500: #F87171;
+  --color-error-600: #F87171;
+  --color-error-700: #EF4444;
+  --color-error-900: #FEE2E2;
+  --color-error-container: #450A0A;
+  --color-on-error: #FFFFFF;
+
+  --color-success-50: #14532D;
+  --color-success-100: #15803D;
+  --color-success-400: #86EFAC;
+  --color-success-500: #4ADE80;
+  --color-success-600: #4ADE80;
+  --color-success-700: #22C55E;
+  --color-success-900: #DCFCE7;
+  --color-success-container: #14532D;
+  --color-on-success: #09090B;
+
+  --color-warning-50: #78350F;
+  --color-warning-100: #B45309;
+  --color-warning-400: #FDBA74;
+  --color-warning-500: #FB923C;
+  --color-warning-600: #FB923C;
+  --color-warning-700: #F59E0B;
+  --color-warning-900: #FFFBEB;
+  --color-warning-container: #451A03;
+  --color-on-warning: #FFFFFF;
+
+  --color-focus-ring: #A78BFA;
+
+  --grad-primary: linear-gradient(135deg, #8B5CF6 0%, #5B21B6 100%);
+  --grad-surface: linear-gradient(180deg, rgba(255, 255, 255, 0.10) 0%, transparent 100%);
+  --grad-brand: linear-gradient(135deg, #8B5CF6 0%, #4C1D95 100%);
+
+  /* Compatibility aliases */
+  --color-sidebar: var(--color-bg-secondary);
+  --color-surface-hover: #242429;
+  --color-surface-active: var(--color-primary-container);
+  --color-code-bg: #111114;
+  --color-code-header: #1E1E24;
+  --color-text: var(--color-on-bg);
+  --color-text-secondary: #A1A1AA;
+  --color-border: var(--color-surface-border);
+  --color-border-strong: #3F3F46;
+  --color-accent: var(--color-primary);
+  --color-accent-hover: var(--brand-700);
+  --color-accent-text: var(--color-on-primary);
+  --color-accent-soft: rgba(167, 139, 250, 0.16);
+  --color-danger: #FCA5A5;
+  --color-danger-fill: #EF4444;
+  --color-danger-soft: var(--color-error-container);
+  --color-warning: #FDBA74;
+  --color-warning-soft: var(--color-warning-container);
+  --color-success: #4ADE80;
+  --color-overlay: rgba(0, 0, 0, 0.62);
+
+  --shadow-popover: 0 10px 28px var(--color-shadow-md), 0 1px 2px var(--color-shadow-sm);
+  --shadow-dialog: 0 20px 44px var(--color-shadow-lg), 0 2px 8px var(--color-shadow-sm);
+  --shadow-brand: 0 8px 20px rgba(139, 92, 246, 0.28);
+  --shadow-focus-halo: 0 0 0 4px rgba(167, 139, 250, 0.18);
 }
 
 @media (prefers-reduced-motion: reduce) {
   :root,
   [data-theme="dark"] {
+    --dur-micro: 0ms;
+    --dur-fast: 0ms;
+    --dur-base: 0ms;
+    --dur-move: 0ms;
+    --dur-slow: 0ms;
     --duration-fast: 0ms;
     --duration-normal: 0ms;
   }

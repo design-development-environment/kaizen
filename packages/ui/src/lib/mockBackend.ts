@@ -119,7 +119,7 @@ function buildMockHoshiReply(prompt: string, thinkLonger: boolean, displayName: 
   const greetingName = displayName ? `, ${displayName}` : '';
 
   if (lower.includes('who are you') || lower.includes('what model') || lower.includes('built you')) {
-    return `I'm **Hoshi**, the assistant inside Kaizen${greetingName}. I'm built on NVIDIA Nemotron and designed to give you clear, warm, and concise answers.\n\nHow can I help today?`;
+    return `I'm **Hoshi**, Kaizen's assistant${greetingName}. I don't share details about the model underneath, and I'm here to give you clear, warm, and concise answers.\n\nHow can I help today?`;
   }
 
   if (lower.includes('code') || lower.includes('typescript') || lower.includes('react') || lower.includes('function')) {

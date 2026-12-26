@@ -6,8 +6,11 @@ import {
   Copy,
   RefreshCw,
   Square,
+  ThumbsDown,
+  ThumbsUp,
 } from 'lucide-react';
 import { friendlyErrorMessage } from '../lib/errors';
+import type { MessageFeedbackValue } from '../lib/localWorkspace';
 import { stripReasoningTags } from '../lib/sanitize';
 import type { ChatMessage, ErrorCode } from '../types';
 import { BrandMark } from './BrandMark';
@@ -19,19 +22,42 @@ export interface ChatViewProps {
   streamingMessageId: string | null;
   isPendingStream?: boolean;
   isOffline: boolean;
+  userDisplayName?: string;
+  messageFeedback?: Record<string, MessageFeedbackValue>;
   onStop: () => void;
   onRegenerate: () => void;
   onCopyMessage: (text: string) => void;
+  onFeedback?: (messageId: string, value: MessageFeedbackValue) => void;
 }
 
+function formatMessageTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  try {
+    return new Intl.DateTimeFormat(undefined, {
+      hour: 'numeric',
+      minute: '2-digit',
+    }).format(date);
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Kaizen v2 ChatView — MAU-53 Option B (Single-Column Rows).
+ * Clean avatar + sender + timestamp rows with generous whitespace and clear code readability.
+ */
 export const ChatView: React.FC<ChatViewProps> = ({
   messages,
   streamingMessageId,
   isPendingStream = false,
   isOffline,
+  userDisplayName = 'You',
+  messageFeedback = {},
   onStop,
   onRegenerate,
   onCopyMessage,
+  onFeedback,
 }) => {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [stickToBottom, setStickToBottom] = useState(true);
@@ -77,6 +103,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
   }
 
+  const userInitial = (userDisplayName.trim() || 'Y').charAt(0).toUpperCase();
+
   return (
     <div className="kz-chat-scroll-wrap">
       <div
@@ -89,25 +117,45 @@ export const ChatView: React.FC<ChatViewProps> = ({
       >
         <div className="kz-chat-column">
           {messages.map((msg, idx) => {
+            const timestamp = formatMessageTime(msg.created_at);
+
             if (msg.role === 'user') {
               return (
-                <article key={msg.id} className="kz-msg-user-wrap" aria-label="Your message">
-                  <Squircle cornerRadius={16} className="kz-msg-user-bubble">
-                    {msg.content}
+                <article
+                  key={msg.id}
+                  className="kz-msg-row kz-msg-row-user"
+                  aria-label="Your message"
+                >
+                  <Squircle cornerRadius={10} inline className="kz-msg-avatar kz-msg-avatar-user">
+                    {userInitial}
                   </Squircle>
-                  <div className="kz-msg-actions">
-                    <Squircle
-                      as="button"
-                      type="button"
-                      inline
-                      cornerRadius={6}
-                      className="kz-msg-action-btn"
-                      onClick={() => handleCopy(msg.id, msg.content)}
-                      aria-label={copiedId === msg.id ? 'Copied message' : 'Copy message'}
-                    >
-                      {copiedId === msg.id ? <Check size={13} /> : <Copy size={13} />}
-                      <span>{copiedId === msg.id ? 'Copied' : 'Copy'}</span>
-                    </Squircle>
+
+                  <div className="kz-msg-content-col">
+                    <div className="kz-msg-meta">
+                      <span className="kz-msg-sender">{userDisplayName || 'You'}</span>
+                      {timestamp ? (
+                        <time className="kz-msg-time" dateTime={msg.created_at}>
+                          {timestamp}
+                        </time>
+                      ) : null}
+                    </div>
+                    <div className="kz-msg-user-text">{msg.content}</div>
+                    <div className="kz-msg-actions">
+                      <Squircle
+                        as="button"
+                        type="button"
+                        inline
+                        cornerRadius={8}
+                        className="kz-msg-action-btn"
+                        onClick={() => handleCopy(msg.id, msg.content)}
+                        aria-label={copiedId === msg.id ? 'Copied message' : 'Copy message'}
+                      >
+                        <span className="kz-swap-label">
+                          {copiedId === msg.id ? <Check size={13} /> : <Copy size={13} />}
+                          <span>{copiedId === msg.id ? 'Copied' : 'Copy'}</span>
+                        </span>
+                      </Squircle>
+                    </div>
                   </div>
                 </article>
               );
@@ -117,115 +165,157 @@ export const ChatView: React.FC<ChatViewProps> = ({
               msg.id === streamingMessageId || msg.status === 'streaming';
             const isLatestAssistant = idx === lastAssistantIndex;
             const visibleContent = stripReasoningTags(msg.content);
+            const feedback = messageFeedback[msg.id];
 
             return (
               <article
                 key={msg.id}
-                className="kz-msg-assistant-wrap"
+                className="kz-msg-row kz-msg-row-assistant"
                 aria-label="Hoshi response"
               >
-                <div className="kz-msg-assistant-header">
-                  <BrandMark size={18} />
-                  <span>Hoshi</span>
+                <div className="kz-msg-avatar-mark" aria-hidden="true">
+                  <BrandMark size={28} />
                 </div>
 
-                <div className="kz-msg-assistant-body">
-                  {isStreamingThis && !visibleContent ? (
-                    <div className="kz-typing-dots" role="status" aria-label="Hoshi is thinking">
-                      <span className="kz-typing-dot" />
-                      <span className="kz-typing-dot" />
-                      <span className="kz-typing-dot" />
-                    </div>
-                  ) : visibleContent ? (
-                    <MarkdownContent content={visibleContent} />
-                  ) : null}
+                <div className="kz-msg-content-col">
+                  <div className="kz-msg-meta">
+                    <span className="kz-msg-sender">Hoshi</span>
+                    {msg.think_longer ? (
+                      <span className="kz-msg-badge">Deep thought</span>
+                    ) : null}
+                    {timestamp ? (
+                      <time className="kz-msg-time" dateTime={msg.created_at}>
+                        {timestamp}
+                      </time>
+                    ) : null}
+                  </div>
 
-                  {msg.status === 'stopped' ? (
-                    <div className="kz-stopped-label" style={{ marginTop: 6 }}>
-                      Stopped
-                    </div>
-                  ) : null}
+                  <div className="kz-msg-assistant-body">
+                    {isStreamingThis && !visibleContent ? (
+                      <div className="kz-thinking-row" role="status" aria-label="Hoshi is thinking">
+                        <span className="kz-shimmer-text">Thinking…</span>
+                      </div>
+                    ) : visibleContent ? (
+                      <MarkdownContent content={visibleContent} />
+                    ) : null}
 
-                  {msg.status === 'error' ? (
-                    <Squircle
-                      cornerRadius={12}
-                      className="kz-banner kz-banner-error"
-                      style={{ marginTop: visibleContent ? 10 : 0, alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}
-                      role="alert"
-                    >
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-                        <AlertCircle size={15} aria-hidden="true" />
-                        <span>
-                          {friendlyErrorMessage(
-                            (msg.error_code ?? 'UPSTREAM_ERROR') as ErrorCode,
-                          )}
+                    {msg.status === 'stopped' ? (
+                      <div className="kz-stopped-label">Stopped</div>
+                    ) : null}
+
+                    {msg.status === 'error' ? (
+                      <Squircle
+                        cornerRadius={12}
+                        className="kz-banner kz-banner-error kz-error-card"
+                        role="alert"
+                      >
+                        <span className="kz-error-card-copy">
+                          <AlertCircle size={15} aria-hidden="true" />
+                          <span>
+                            {friendlyErrorMessage(
+                              (msg.error_code ?? 'UPSTREAM_ERROR') as ErrorCode,
+                            )}
+                          </span>
                         </span>
-                      </span>
-                      {isLatestAssistant && !streamingMessageId ? (
+                        {isLatestAssistant && !streamingMessageId ? (
+                          <Squircle
+                            as="button"
+                            type="button"
+                            inline
+                            cornerRadius={8}
+                            className="kz-btn kz-btn-secondary kz-btn-compact"
+                            onClick={onRegenerate}
+                            disabled={isOffline || isPendingStream}
+                            aria-busy={isPendingStream || undefined}
+                          >
+                            <RefreshCw size={12} />
+                            <span>Retry</span>
+                          </Squircle>
+                        ) : null}
+                      </Squircle>
+                    ) : null}
+                  </div>
+
+                  <div className="kz-msg-actions">
+                    {isStreamingThis ? (
+                      <Squircle
+                        as="button"
+                        type="button"
+                        inline
+                        cornerRadius={8}
+                        className="kz-msg-action-btn"
+                        onClick={onStop}
+                      >
+                        <Square size={12} />
+                        <span>Stop</span>
+                      </Squircle>
+                    ) : null}
+
+                    {visibleContent ? (
+                      <Squircle
+                        as="button"
+                        type="button"
+                        inline
+                        cornerRadius={8}
+                        className="kz-msg-action-btn"
+                        onClick={() => handleCopy(msg.id, visibleContent)}
+                        aria-label={copiedId === msg.id ? 'Copied reply' : 'Copy reply'}
+                      >
+                        <span className="kz-swap-label">
+                          {copiedId === msg.id ? <Check size={13} /> : <Copy size={13} />}
+                          <span>{copiedId === msg.id ? 'Copied' : 'Copy'}</span>
+                        </span>
+                      </Squircle>
+                    ) : null}
+
+                    {visibleContent && !isStreamingThis && onFeedback ? (
+                      <>
                         <Squircle
                           as="button"
                           type="button"
                           inline
                           cornerRadius={8}
-                          className="kz-btn kz-btn-secondary"
-                          style={{ minHeight: 28, padding: '0 10px', fontSize: 12 }}
-                          onClick={onRegenerate}
-                          disabled={isOffline || isPendingStream}
-                          aria-busy={isPendingStream || undefined}
+                          className={`kz-msg-action-btn kz-like-btn${feedback === 'like' ? ' is-selected' : ''}`}
+                          aria-label="Like reply"
+                          aria-pressed={feedback === 'like'}
+                          onClick={() => onFeedback(msg.id, 'like')}
                         >
-                          <RefreshCw size={12} />
-                          <span>Retry</span>
+                          <ThumbsUp size={13} />
                         </Squircle>
-                      ) : null}
-                    </Squircle>
-                  ) : null}
-                </div>
+                        <Squircle
+                          as="button"
+                          type="button"
+                          inline
+                          cornerRadius={8}
+                          className={`kz-msg-action-btn kz-like-btn${feedback === 'dislike' ? ' is-selected-neg' : ''}`}
+                          aria-label="Dislike reply"
+                          aria-pressed={feedback === 'dislike'}
+                          onClick={() => onFeedback(msg.id, 'dislike')}
+                        >
+                          <ThumbsDown size={13} />
+                        </Squircle>
+                      </>
+                    ) : null}
 
-                <div className="kz-msg-actions">
-                  {isStreamingThis ? (
-                    <Squircle
-                      as="button"
-                      type="button"
-                      inline
-                      cornerRadius={6}
-                      className="kz-msg-action-btn"
-                      onClick={onStop}
-                    >
-                      <Square size={12} />
-                      <span>Stop</span>
-                    </Squircle>
-                  ) : null}
-
-                  {visibleContent ? (
-                    <Squircle
-                      as="button"
-                      type="button"
-                      inline
-                      cornerRadius={6}
-                      className="kz-msg-action-btn"
-                      onClick={() => handleCopy(msg.id, visibleContent)}
-                      aria-label={copiedId === msg.id ? 'Copied reply' : 'Copy reply'}
-                    >
-                      {copiedId === msg.id ? <Check size={13} /> : <Copy size={13} />}
-                      <span>{copiedId === msg.id ? 'Copied' : 'Copy'}</span>
-                    </Squircle>
-                  ) : null}
-
-                  {isLatestAssistant && !isStreamingThis && !streamingMessageId && msg.status !== 'error' ? (
-                    <Squircle
-                      as="button"
-                      type="button"
-                      inline
-                      cornerRadius={6}
-                      className="kz-msg-action-btn"
-                      onClick={onRegenerate}
-                      disabled={isOffline || isPendingStream}
-                      aria-busy={isPendingStream || undefined}
-                    >
-                      <RefreshCw size={13} />
-                      <span>Regenerate</span>
-                    </Squircle>
-                  ) : null}
+                    {isLatestAssistant &&
+                    !isStreamingThis &&
+                    !streamingMessageId &&
+                    msg.status !== 'error' ? (
+                      <Squircle
+                        as="button"
+                        type="button"
+                        inline
+                        cornerRadius={8}
+                        className="kz-msg-action-btn"
+                        onClick={onRegenerate}
+                        disabled={isOffline || isPendingStream}
+                        aria-busy={isPendingStream || undefined}
+                      >
+                        <RefreshCw size={13} />
+                        <span>Regenerate</span>
+                      </Squircle>
+                    ) : null}
+                  </div>
                 </div>
               </article>
             );
@@ -238,7 +328,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           as="button"
           type="button"
           inline
-          cornerRadius={16}
+          cornerRadius={20}
           borderColor="var(--color-border)"
           className="kz-jump-btn"
           onClick={jumpToBottom}

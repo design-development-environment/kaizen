@@ -13,6 +13,11 @@ const distBannedTerms = [
   'SUPABASE_SERVICE_ROLE_KEY',
   'service_role',
 ];
+// Case-insensitive model secrecy terms forbidden in built bundles users download.
+const distBannedCaseInsensitive = [
+  ['nv', 'idia'].join(''),
+  ['nemo', 'tron'].join(''),
+];
 
 const ignoreDirs = new Set([
   '.git',
@@ -71,6 +76,13 @@ function scanFile(full) {
     for (const term of distBannedTerms) {
       if (term !== bannedPrefix && content.includes(term)) {
         hits.push(`${rel} (disallowed bundle term: ${term})`);
+        return;
+      }
+    }
+    const lower = content.toLowerCase();
+    for (const term of distBannedCaseInsensitive) {
+      if (lower.includes(term)) {
+        hits.push(`${rel} (disallowed model-secrecy term: ${term})`);
         return;
       }
     }
