@@ -339,7 +339,7 @@ function createSupabaseBackend(): KaizenBackend {
           signal,
         });
       } catch (err) {
-        if (err instanceof DOMException && err.name === 'AbortError') {
+        if (isAbortError(err, signal)) {
           return;
         }
         onError(normalizeChatError(err));
@@ -367,76 +367,187 @@ function createSupabaseBackend(): KaizenBackend {
         return;
       }
 
-      if (!res.body) {
-        onError({ code: 'UPSTREAM_ERROR', message: friendlyErrorMessage('UPSTREAM_ERROR'), retryable: true });
-        return;
-      }
-
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = '';
-
-      const dispatchEvent = (rawBlock: string) => {
-        const lines = rawBlock.split(/\r?\n/);
-        let eventName = 'message';
-        const dataLines: string[] = [];
-        for (const line of lines) {
-          if (!line || line.startsWith(':')) continue;
-          if (line.startsWith('event:')) eventName = line.slice(6).trim();
-          if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
-        }
-        if (dataLines.length === 0) return;
-        let parsed: Record<string, unknown>;
-        try {
-          parsed = JSON.parse(dataLines.join('\n')) as Record<string, unknown>;
-        } catch {
-          return;
-        }
-        switch (eventName) {
-          case 'meta':
-            onMeta(parsed as unknown as Parameters<SendMessageInput['onMeta']>[0]);
-            break;
-          case 'delta': {
-            const text = typeof parsed.text === 'string' ? stripReasoningTags(parsed.text) : '';
-            if (text) onDelta(text);
-            break;
-          }
-          case 'title':
-            onTitle(parsed as unknown as Parameters<SendMessageInput['onTitle']>[0]);
-            break;
-          case 'done':
-            onDone(parsed as unknown as Parameters<SendMessageInput['onDone']>[0]);
-            break;
-          case 'error':
-            onError(normalizeChatError(parsed));
-            break;
-          default:
-            break;
-        }
-      };
-
-      try {
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          let boundary = buffer.indexOf('\n\n');
-          while (boundary !== -1) {
-            const block = buffer.slice(0, boundary);
-            buffer = buffer.slice(boundary + 2);
-            dispatchEvent(block);
-            boundary = buffer.indexOf('\n\n');
-          }
-        }
-        if (buffer.trim()) dispatchEvent(buffer);
-      } catch (err) {
-        if (err instanceof DOMException && err.name === 'AbortError') {
-          return;
-        }
-        onError(normalizeChatError(err));
-      }
+      await consumeChatSseStream(res, {
+        chatId,
+        signal,
+        onMeta,
+        onDelta,
+        onTitle,
+        onDone,
+        onError,
+      });
     },
   };
+}
+
+function isAbortError(err: unknown, signal: AbortSignal): boolean {
+  if (signal.aborted) return true;
+  if (typeof DOMException !== 'undefined' && err instanceof DOMException && err.name === 'AbortError') {
+    return true;
+  }
+  if (err instanceof Error && err.name === 'AbortError') {
+    return true;
+  }
+  if (err && typeof err === 'object' && 'name' in err && (err as { name?: unknown }).name === 'AbortError') {
+    return true;
+  }
+  return false;
+}
+
+export async function consumeChatSseStream(
+  res: Response,
+  input: Pick<
+    SendMessageInput,
+    'chatId' | 'signal' | 'onMeta' | 'onDelta' | 'onTitle' | 'onDone' | 'onError'
+  >,
+): Promise<void> {
+  const { chatId, signal, onMeta, onDelta, onTitle, onDone, onError } = input;
+
+  if (!res.body) {
+    if (!signal.aborted) {
+      onError({ code: 'UPSTREAM_ERROR', message: friendlyErrorMessage('UPSTREAM_ERROR'), retryable: true });
+    }
+    return;
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let resolvedChatId = chatId ?? '';
+  let resolvedAssistantId: string | null = null;
+  let terminalEmitted = false;
+
+  const emitStopped = () => {
+    if (terminalEmitted || !resolvedAssistantId) return;
+    terminalEmitted = true;
+    onDone({
+      chatId: resolvedChatId,
+      assistantMessageId: resolvedAssistantId,
+      status: 'stopped',
+    });
+  };
+
+  const dispatchEvent = (rawBlock: string) => {
+    const lines = rawBlock.split(/\r?\n/);
+    let eventName = 'message';
+    const dataLines: string[] = [];
+    for (const line of lines) {
+      if (!line || line.startsWith(':')) continue;
+      if (line.startsWith('event:')) eventName = line.slice(6).trim();
+      if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+    }
+    if (dataLines.length === 0) return;
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(dataLines.join('\n')) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+    switch (eventName) {
+      case 'meta': {
+        const meta = parsed as unknown as Parameters<SendMessageInput['onMeta']>[0];
+        resolvedChatId = meta.chatId;
+        resolvedAssistantId = meta.assistantMessageId;
+        if (signal.aborted) {
+          emitStopped();
+          return;
+        }
+        onMeta(meta);
+        break;
+      }
+      case 'delta': {
+        if (signal.aborted || terminalEmitted) return;
+        const text = typeof parsed.text === 'string' ? stripReasoningTags(parsed.text) : '';
+        if (text) onDelta(text);
+        break;
+      }
+      case 'title':
+        if (signal.aborted || terminalEmitted) return;
+        onTitle(parsed as unknown as Parameters<SendMessageInput['onTitle']>[0]);
+        break;
+      case 'done': {
+        if (terminalEmitted) return;
+        terminalEmitted = true;
+        const donePayload = parsed as unknown as Parameters<SendMessageInput['onDone']>[0];
+        onDone(signal.aborted ? { ...donePayload, status: 'stopped' } : donePayload);
+        break;
+      }
+      case 'error':
+        if (terminalEmitted) return;
+        terminalEmitted = true;
+        if (signal.aborted) {
+          onDone({
+            chatId: resolvedChatId,
+            assistantMessageId: resolvedAssistantId ?? '',
+            status: 'stopped',
+          });
+          return;
+        }
+        onError(normalizeChatError(parsed));
+        break;
+      default:
+        break;
+    }
+  };
+
+  const boundaryRe = /\r?\n\r?\n/;
+
+  try {
+    while (true) {
+      if (signal.aborted) {
+        emitStopped();
+        void reader.cancel().catch(() => {});
+        return;
+      }
+      const { done, value } = await reader.read();
+      if (signal.aborted) {
+        emitStopped();
+        void reader.cancel().catch(() => {});
+        return;
+      }
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let match = boundaryRe.exec(buffer);
+      while (match !== null) {
+        const block = buffer.slice(0, match.index);
+        buffer = buffer.slice(match.index + match[0].length);
+        dispatchEvent(block);
+        if (signal.aborted || terminalEmitted) {
+          if (signal.aborted) {
+            emitStopped();
+            void reader.cancel().catch(() => {});
+          }
+          return;
+        }
+        match = boundaryRe.exec(buffer);
+      }
+    }
+    if (!signal.aborted && buffer.trim()) {
+      dispatchEvent(buffer);
+    }
+    if (!terminalEmitted) {
+      if (signal.aborted) {
+        emitStopped();
+      } else if (resolvedAssistantId) {
+        terminalEmitted = true;
+        onError({
+          code: 'UPSTREAM_ERROR',
+          message: friendlyErrorMessage('UPSTREAM_ERROR'),
+          retryable: true,
+        });
+      }
+    }
+  } catch (err) {
+    if (isAbortError(err, signal)) {
+      emitStopped();
+      void reader.cancel().catch(() => {});
+      return;
+    }
+    if (!terminalEmitted) {
+      terminalEmitted = true;
+      onError(normalizeChatError(err));
+    }
+  }
 }
 
 let singletonBackend: KaizenBackend | null = null;

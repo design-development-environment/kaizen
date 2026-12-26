@@ -17,6 +17,7 @@ import { Squircle } from './Squircle';
 export interface ChatViewProps {
   messages: ChatMessage[];
   streamingMessageId: string | null;
+  isPendingStream?: boolean;
   isOffline: boolean;
   onStop: () => void;
   onRegenerate: () => void;
@@ -26,6 +27,7 @@ export interface ChatViewProps {
 export const ChatView: React.FC<ChatViewProps> = ({
   messages,
   streamingMessageId,
+  isPendingStream = false,
   isOffline,
   onStop,
   onRegenerate,
@@ -168,7 +170,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
                           className="kz-btn kz-btn-secondary"
                           style={{ minHeight: 28, padding: '0 10px', fontSize: 12 }}
                           onClick={onRegenerate}
-                          disabled={isOffline}
+                          disabled={isOffline || isPendingStream}
+                          aria-busy={isPendingStream || undefined}
                         >
                           <RefreshCw size={12} />
                           <span>Retry</span>
@@ -216,7 +219,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       cornerRadius={6}
                       className="kz-msg-action-btn"
                       onClick={onRegenerate}
-                      disabled={isOffline}
+                      disabled={isOffline || isPendingStream}
+                      aria-busy={isPendingStream || undefined}
                     >
                       <RefreshCw size={13} />
                       <span>Regenerate</span>
