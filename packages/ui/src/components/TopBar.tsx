@@ -88,7 +88,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 </div>
                 <Check size={16} style={{ color: 'var(--color-accent)', flexShrink: 0, marginTop: 2 }} />
               </Squircle>
-              <div className="kz-model-foot">Built with NVIDIA Nemotron</div>
+              <div className="kz-model-foot">Kaizen’s assistant</div>
             </Squircle>
           ) : null}
         </div>

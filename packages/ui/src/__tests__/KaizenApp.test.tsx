@@ -5,11 +5,11 @@ import { KaizenApp } from '../components/KaizenApp';
 import { createMockBackend } from '../lib/mockBackend';
 
 describe('KaizenApp', () => {
-  it('completes sign-up -> welcome -> send message -> settings About flow', async () => {
+  it('completes sign-up -> welcome -> send message -> Hoshi secrecy -> settings About flow', async () => {
     const user = userEvent.setup();
     const backend = createMockBackend({ chunkDelayMs: 1 });
 
-    render(<KaizenApp backend={backend} />);
+    const { container } = render(<KaizenApp backend={backend} />);
 
     // Switch to Sign up tab
     await user.click(await screen.findByRole('tab', { name: /sign up/i }));
@@ -33,21 +33,76 @@ describe('KaizenApp', () => {
     const composer = screen.getByLabelText(/message hoshi/i);
     await user.type(composer, 'Who are you?{Enter}');
 
-    // Assistant reply streams and displays Hoshi
+    // Hoshi identifies as Kaizen's assistant without sharing underlying model
     await waitFor(
       () => {
-        expect(screen.getByText(/built on NVIDIA Nemotron/i)).toBeInTheDocument();
+        expect(screen.getByText(/don't share details about the model underneath/i)).toBeInTheDocument();
+      },
+      { timeout: 4000 },
+    );
+    expect(container.textContent?.toLowerCase()).not.toContain('nvidia');
+    expect(container.textContent?.toLowerCase()).not.toContain('nemotron');
+
+    // Like button toggles cleanly on reply
+    const likeBtn = await screen.findByRole('button', { name: /^Like reply$/i });
+    expect(likeBtn).toHaveAttribute('aria-pressed', 'false');
+    await user.click(likeBtn);
+    expect(likeBtn).toHaveAttribute('aria-pressed', 'true');
+
+    // Open Settings and verify Theme + About copy (no vendor names)
+    await user.click(screen.getByRole('button', { name: /^settings$/i }));
+    expect(await screen.findByRole('dialog', { name: /settings/i })).toBeInTheDocument();
+    expect(screen.getByText(/Kaizen v2/i)).toBeInTheDocument();
+    expect(screen.getByText(/Kaizen’s private assistant/i)).toBeInTheDocument();
+    expect(container.textContent?.toLowerCase()).not.toContain('nvidia');
+    expect(container.textContent?.toLowerCase()).not.toContain('nemotron');
+
+    await user.click(screen.getByRole('button', { name: /^dark$/i }));
+    expect(document.documentElement.dataset.theme).toBe('dark');
+  });
+
+  it('supports sidebar projects, pin chat, and composer plus menu template', async () => {
+    const user = userEvent.setup();
+    const backend = createMockBackend({ chunkDelayMs: 1 });
+
+    render(<KaizenApp backend={backend} />);
+
+    await user.click(await screen.findByRole('tab', { name: /sign up/i }));
+    await user.type(screen.getByLabelText(/name/i), 'Maya');
+    await user.type(screen.getByLabelText(/email/i), 'maya@example.com');
+    await user.type(screen.getByLabelText(/password/i), 'password123');
+    await user.click(screen.getByRole('button', { name: /create account/i }));
+
+    expect(
+      await screen.findByRole('heading', { name: /welcome, maya/i }),
+    ).toBeInTheDocument();
+
+    // Open Composer plus menu and insert a template
+    await user.click(screen.getByRole('button', { name: /more options/i }));
+    expect(await screen.findByRole('menu', { name: /composer options/i })).toBeInTheDocument();
+    await user.click(screen.getByRole('menuitem', { name: /summarize clearly/i }));
+
+    const composer = screen.getByLabelText(/message hoshi/i) as HTMLTextAreaElement;
+    expect(composer.value).toMatch(/summarize the key points/i);
+
+    // Send the message so a chat appears in sidebar
+    await user.type(composer, 'Notes about launch{Enter}');
+    await waitFor(
+      () => {
+        expect(screen.getByRole('button', { name: /^Pin /i })).toBeInTheDocument();
       },
       { timeout: 4000 },
     );
 
-    // Open Settings and verify Theme + About copy
-    await user.click(screen.getByRole('button', { name: /^settings$/i }));
-    expect(await screen.findByRole('dialog', { name: /settings/i })).toBeInTheDocument();
-    expect(screen.getByText(/Built with NVIDIA Nemotron/i)).toBeInTheDocument();
+    // Pin chat -> moves under Pinned section
+    await user.click(screen.getByRole('button', { name: /^Pin /i }));
+    expect(await screen.findByText(/^Pinned$/i)).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: /^dark$/i }));
-    expect(document.documentElement.dataset.theme).toBe('dark');
+    // Create a project in sidebar
+    await user.click(screen.getByRole('button', { name: /new project/i }));
+    const projectInput = await screen.findByLabelText(/project name/i);
+    await user.type(projectInput, 'Launch prep{Enter}');
+    expect(await screen.findByRole('button', { name: /^Launch prep$/i })).toBeInTheDocument();
   });
 
   it('stops mid-stream, shows Stopped + Regenerate, and regenerates cleanly', async () => {
@@ -55,7 +110,6 @@ describe('KaizenApp', () => {
     const baseBackend = createMockBackend({ chunkDelayMs: 40 });
     let regenCalled = false;
 
-    // Simulate a backend whose streamChat resolves quietly on abort without calling onDone
     const backend = {
       ...baseBackend,
       async streamChat(input: Parameters<typeof baseBackend.streamChat>[0]) {
