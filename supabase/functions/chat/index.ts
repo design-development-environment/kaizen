@@ -4,6 +4,7 @@ import {
   buildHoshiSystemPrompt,
   buildMockReplyMarkdown,
   buildNvidiaChatPayload,
+  buildNvidiaTitlePayload,
   fallbackChatTitle,
   isValidUuid,
   MAX_MESSAGE_CHARS,
@@ -81,22 +82,7 @@ async function generateAutoTitle(params: {
         "Content-Type": "application/json",
         Accept: "application/json",
       },
-      body: JSON.stringify({
-        model: NVIDIA_CANONICAL_MODEL,
-        messages: [
-          {
-            role: "system",
-            content:
-              "Generate a concise 2 to 6 word title for this chat. Output only the title, with no quotes or trailing punctuation.",
-          },
-          { role: "user", content: params.prompt.slice(0, 1000) },
-        ],
-        stream: false,
-        reasoning_effort: "none",
-        temperature: 0.3,
-        top_p: 0.95,
-        max_tokens: 24,
-      }),
+      body: JSON.stringify(buildNvidiaTitlePayload(params.prompt)),
       signal: controller.signal,
     });
 
@@ -371,10 +357,11 @@ Deno.serve(async (req: Request): Promise<Response> => {
   }
 
   // 6. Check provider configuration before creating streaming message row
-  const chatProvider = (Deno.env.get("CHAT_PROVIDER") ?? "mock").trim().toLowerCase();
+  const nvidiaApiKey = Deno.env.get("NVIDIA_API_KEY")?.trim() ?? "";
+  const rawProvider = Deno.env.get("CHAT_PROVIDER")?.trim().toLowerCase();
+  const chatProvider = rawProvider || (nvidiaApiKey ? "nvidia" : "mock");
   const allowMockFallback =
     (Deno.env.get("ALLOW_MOCK_FALLBACK") ?? "false").trim().toLowerCase() === "true";
-  const nvidiaApiKey = Deno.env.get("NVIDIA_API_KEY")?.trim() ?? "";
   const useMock = chatProvider === "mock" || (!nvidiaApiKey && allowMockFallback);
 
   if (!useMock && !nvidiaApiKey) {
