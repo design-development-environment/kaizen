@@ -1,0 +1,686 @@
+import { buildCorsHeaders } from "../_shared/cors.ts";
+import { jsonErrorResponse, requireAuthenticatedUser } from "../_shared/auth.ts";
+import {
+  buildHoshiSystemPrompt,
+  buildMockReplyMarkdown,
+  buildNvidiaChatPayload,
+  fallbackChatTitle,
+  isValidUuid,
+  MAX_MESSAGE_CHARS,
+  NVIDIA_CANONICAL_MODEL,
+  NVIDIA_CHAT_COMPLETIONS_URL,
+  selectContextMessages,
+  splitTextIntoStreamChunks,
+  ThinkTagStripper,
+  type ContextMessage,
+  type ErrorCode,
+} from "../_shared/hoshi.ts";
+
+interface ChatRequestBody {
+  chatId?: string | null;
+  message?: string;
+  thinkLonger?: boolean;
+  regenerate?: boolean;
+  clientRequestId?: string;
+}
+
+interface RateLimitResult {
+  allowed: boolean;
+  scope: "minute" | "day" | null;
+  limit: number;
+  remaining_minute: number;
+  remaining_day: number;
+  retry_after_seconds: number;
+}
+
+declare const EdgeRuntime:
+  | {
+      waitUntil: (promise: Promise<unknown>) => void;
+    }
+  | undefined;
+
+const MINUTE_LIMIT = 10;
+const DAY_LIMIT = 200;
+const TTFB_TIMEOUT_MS = 60_000;
+const TOTAL_TIMEOUT_MS = 180_000;
+const TITLE_TIMEOUT_MS = 6_000;
+const KEEPALIVE_INTERVAL_MS = 12_000;
+
+function formatSseEvent(event: string, data: unknown): Uint8Array {
+  const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  return new TextEncoder().encode(payload);
+}
+
+function formatSseComment(comment: string): Uint8Array {
+  return new TextEncoder().encode(`: ${comment}\n\n`);
+}
+
+function scheduleBackground(promise: Promise<unknown>): void {
+  if (typeof EdgeRuntime !== "undefined" && typeof EdgeRuntime.waitUntil === "function") {
+    EdgeRuntime.waitUntil(promise);
+  }
+}
+
+async function generateAutoTitle(params: {
+  prompt: string;
+  useMock: boolean;
+  nvidiaApiKey: string;
+}): Promise<string> {
+  if (params.useMock || !params.nvidiaApiKey) {
+    return fallbackChatTitle(params.prompt);
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), TITLE_TIMEOUT_MS);
+
+  try {
+    const res = await fetch(NVIDIA_CHAT_COMPLETIONS_URL, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${params.nvidiaApiKey}`,
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify({
+        model: NVIDIA_CANONICAL_MODEL,
+        messages: [
+          {
+            role: "system",
+            content:
+              "Generate a concise 2 to 6 word title for this chat. Output only the title, with no quotes or trailing punctuation.",
+          },
+          { role: "user", content: params.prompt.slice(0, 1000) },
+        ],
+        stream: false,
+        reasoning_effort: "none",
+        temperature: 0.3,
+        top_p: 0.95,
+        max_tokens: 24,
+      }),
+      signal: controller.signal,
+    });
+
+    if (!res.ok) {
+      return fallbackChatTitle(params.prompt);
+    }
+
+    const data = await res.json();
+    const rawTitle = String(data?.choices?.[0]?.message?.content ?? "")
+      .replace(/<think>[\s\S]*?<\/think>/gi, "")
+      .replace(/^["'\s]+|["'\s.,:;!?]+$/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+
+    if (!rawTitle) {
+      return fallbackChatTitle(params.prompt);
+    }
+    return rawTitle.slice(0, 60);
+  } catch {
+    return fallbackChatTitle(params.prompt);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+Deno.serve(async (req: Request): Promise<Response> => {
+  const corsHeaders = buildCorsHeaders(
+    req.headers.get("origin"),
+    Deno.env.get("WEB_APP_URL"),
+  );
+
+  if (req.method === "OPTIONS") {
+    return new Response(null, { status: 204, headers: corsHeaders });
+  }
+
+  if (req.method !== "POST") {
+    return jsonErrorResponse(
+      405,
+      "METHOD_NOT_ALLOWED",
+      "Only POST requests are supported.",
+      corsHeaders,
+    );
+  }
+
+  // 1. Server-side session verification
+  const authResult = await requireAuthenticatedUser(req);
+  if (!authResult.ok) {
+    return jsonErrorResponse(
+      authResult.status,
+      authResult.status === 401 ? "UNAUTHORIZED" : "INTERNAL_ERROR",
+      authResult.message,
+      corsHeaders,
+    );
+  }
+
+  const { user, userClient, adminClient } = authResult.ctx;
+
+  // 2. Parse & validate JSON payload
+  let body: ChatRequestBody;
+  try {
+    body = (await req.json()) as ChatRequestBody;
+  } catch {
+    return jsonErrorResponse(
+      400,
+      "INVALID_REQUEST",
+      "Message couldn't be sent. Check the text and try again.",
+      corsHeaders,
+    );
+  }
+
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return jsonErrorResponse(
+      400,
+      "INVALID_REQUEST",
+      "Message couldn't be sent. Check the text and try again.",
+      corsHeaders,
+    );
+  }
+
+  const regenerate = body.regenerate === true;
+  const thinkLonger = body.thinkLonger === true;
+  const hasChatId = body.chatId !== undefined && body.chatId !== null && body.chatId !== "";
+
+  if (hasChatId && !isValidUuid(body.chatId)) {
+    return jsonErrorResponse(
+      400,
+      "INVALID_REQUEST",
+      "Message couldn't be sent. Check the text and try again.",
+      corsHeaders,
+    );
+  }
+
+  if (regenerate && !hasChatId) {
+    return jsonErrorResponse(
+      400,
+      "INVALID_REQUEST",
+      "Message couldn't be sent. Check the text and try again.",
+      corsHeaders,
+    );
+  }
+
+  let trimmedMessage = "";
+  if (!regenerate) {
+    if (typeof body.message !== "string") {
+      return jsonErrorResponse(
+        400,
+        "INVALID_REQUEST",
+        "Message couldn't be sent. Check the text and try again.",
+        corsHeaders,
+      );
+    }
+    trimmedMessage = body.message.trim();
+    if (trimmedMessage.length === 0 || trimmedMessage.length > MAX_MESSAGE_CHARS) {
+      return jsonErrorResponse(
+        400,
+        "INVALID_REQUEST",
+        "Message couldn't be sent. Check the text and try again.",
+        corsHeaders,
+      );
+    }
+  }
+
+  // 3. Enforce atomic per-user UTC rate limits (10/min, 200/day)
+  const { data: rateData, error: rateError } = await adminClient.rpc(
+    "consume_chat_rate_limit",
+    {
+      p_user_id: user.id,
+      p_minute_limit: MINUTE_LIMIT,
+      p_day_limit: DAY_LIMIT,
+    },
+  );
+
+  if (rateError || !rateData) {
+    console.error("Rate limit RPC failure:", rateError?.message ?? "no data");
+    return jsonErrorResponse(
+      500,
+      "INTERNAL_ERROR",
+      "Something went wrong on our side. Please try again.",
+      corsHeaders,
+    );
+  }
+
+  const rate = rateData as RateLimitResult;
+  if (!rate.allowed) {
+    const isMinute = rate.scope === "minute";
+    const retryAfter = Math.max(1, Number(rate.retry_after_seconds || 1));
+    const code: ErrorCode = isMinute ? "RATE_LIMIT_MINUTE" : "RATE_LIMIT_DAY";
+    const friendlyMessage = isMinute
+      ? `You've sent a lot of messages quickly. Try again in ${retryAfter} seconds.`
+      : "You've reached today's 200-message limit. Try again tomorrow.";
+
+    return jsonErrorResponse(
+      429,
+      code,
+      friendlyMessage,
+      corsHeaders,
+      {
+        retryAfterSeconds: retryAfter,
+        scope: rate.scope,
+        limit: rate.limit,
+        remaining: 0,
+      },
+      {
+        "Retry-After": String(retryAfter),
+        "X-RateLimit-Remaining-Minute": String(rate.remaining_minute ?? 0),
+        "X-RateLimit-Remaining-Day": String(rate.remaining_day ?? 0),
+      },
+    );
+  }
+
+  // 4. Resolve or create chat under user-scoped RLS
+  let chatId: string;
+  let chatTitleIsAuto = true;
+
+  if (!hasChatId) {
+    const { data: insertedChat, error: createChatErr } = await userClient
+      .from("chats")
+      .insert({
+        user_id: user.id,
+        title: "New chat",
+        title_is_auto: true,
+      })
+      .select("id, title_is_auto")
+      .single();
+
+    if (createChatErr || !insertedChat) {
+      return jsonErrorResponse(
+        500,
+        "INTERNAL_ERROR",
+        "Something went wrong on our side. Please try again.",
+        corsHeaders,
+      );
+    }
+    chatId = insertedChat.id;
+    chatTitleIsAuto = insertedChat.title_is_auto;
+  } else {
+    chatId = body.chatId as string;
+    const { data: existingChat, error: fetchChatErr } = await userClient
+      .from("chats")
+      .select("id, title_is_auto")
+      .eq("id", chatId)
+      .maybeSingle();
+
+    if (fetchChatErr || !existingChat) {
+      return jsonErrorResponse(
+        404,
+        "CHAT_NOT_FOUND",
+        "This conversation isn't available anymore.",
+        corsHeaders,
+      );
+    }
+    chatTitleIsAuto = existingChat.title_is_auto;
+  }
+
+  // 5. Persist user message or prepare regenerate
+  let userMessageId: string;
+  let latestUserContent: string;
+
+  if (!regenerate) {
+    const { data: userMsg, error: userMsgErr } = await userClient
+      .from("messages")
+      .insert({
+        chat_id: chatId,
+        user_id: user.id,
+        role: "user",
+        content: trimmedMessage,
+        think_longer: thinkLonger,
+        status: "complete",
+      })
+      .select("id, content")
+      .single();
+
+    if (userMsgErr || !userMsg) {
+      return jsonErrorResponse(
+        500,
+        "INTERNAL_ERROR",
+        "Something went wrong on our side. Please try again.",
+        corsHeaders,
+      );
+    }
+    userMessageId = userMsg.id;
+    latestUserContent = userMsg.content;
+  } else {
+    const { data: lastUserMsgs, error: lastUserErr } = await userClient
+      .from("messages")
+      .select("id, content, created_at")
+      .eq("chat_id", chatId)
+      .eq("role", "user")
+      .order("created_at", { ascending: false })
+      .limit(1);
+
+    const lastUser = lastUserMsgs?.[0];
+    if (lastUserErr || !lastUser) {
+      return jsonErrorResponse(
+        400,
+        "NOTHING_TO_REGENERATE",
+        "There's no previous message to regenerate.",
+        corsHeaders,
+      );
+    }
+
+    userMessageId = lastUser.id;
+    latestUserContent = lastUser.content;
+
+    // Delete trailing assistant messages created at/after the last user message
+    await userClient
+      .from("messages")
+      .delete()
+      .eq("chat_id", chatId)
+      .eq("role", "assistant")
+      .gte("created_at", lastUser.created_at);
+  }
+
+  // 6. Check provider configuration before creating streaming message row
+  const chatProvider = (Deno.env.get("CHAT_PROVIDER") ?? "mock").trim().toLowerCase();
+  const allowMockFallback =
+    (Deno.env.get("ALLOW_MOCK_FALLBACK") ?? "false").trim().toLowerCase() === "true";
+  const nvidiaApiKey = Deno.env.get("NVIDIA_API_KEY")?.trim() ?? "";
+  const useMock = chatProvider === "mock" || (!nvidiaApiKey && allowMockFallback);
+
+  if (!useMock && !nvidiaApiKey) {
+    return jsonErrorResponse(
+      503,
+      "MODEL_UNCONFIGURED",
+      "Hoshi isn't connected yet. Please try again later.",
+      corsHeaders,
+    );
+  }
+
+  // 7. Insert placeholder assistant message row
+  const { data: assistantMsg, error: assistantErr } = await userClient
+    .from("messages")
+    .insert({
+      chat_id: chatId,
+      user_id: user.id,
+      role: "assistant",
+      content: "",
+      think_longer: thinkLonger,
+      status: "streaming",
+    })
+    .select("id")
+    .single();
+
+  if (assistantErr || !assistantMsg) {
+    return jsonErrorResponse(
+      500,
+      "INTERNAL_ERROR",
+      "Something went wrong on our side. Please try again.",
+      corsHeaders,
+    );
+  }
+
+  const assistantMessageId = assistantMsg.id;
+
+  // 8. Load profile, settings, and recent message history
+  const [profileRes, settingsRes, historyRes] = await Promise.all([
+    userClient.from("profiles").select("display_name").eq("id", user.id).maybeSingle(),
+    userClient.from("settings").select("custom_instructions").eq("user_id", user.id).maybeSingle(),
+    userClient
+      .from("messages")
+      .select("role, content, status, created_at")
+      .eq("chat_id", chatId)
+      .neq("id", assistantMessageId)
+      .order("created_at", { ascending: true }),
+  ]);
+
+  const displayName = profileRes.data?.display_name ?? null;
+  const customInstructions = settingsRes.data?.custom_instructions ?? null;
+  const allRows = (historyRes.data ?? []) as ContextMessage[];
+  const contextMessages = selectContextMessages(allRows);
+  const userTurnCount = allRows.filter((m) => m.role === "user").length;
+  const shouldAutoTitle = chatTitleIsAuto && userTurnCount <= 1;
+
+  const systemPrompt = buildHoshiSystemPrompt(displayName, customInstructions);
+
+  // 9. Stream SSE response
+  let aborted = req.signal.aborted;
+  const upstreamAbort = new AbortController();
+  let accumulatedContent = "";
+  let finalized = false;
+
+  const persistAssistantMessage = async (
+    status: "complete" | "stopped" | "error",
+    errorCode: string | null = null,
+  ) => {
+    if (finalized) return;
+    finalized = true;
+    await adminClient
+      .from("messages")
+      .update({
+        content: accumulatedContent.slice(0, 100_000),
+        status,
+        error_code: errorCode,
+      })
+      .eq("id", assistantMessageId);
+  };
+
+  const onClientAbort = () => {
+    aborted = true;
+    upstreamAbort.abort();
+  };
+  req.signal.addEventListener("abort", onClientAbort, { once: true });
+
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const safeEnqueue = (bytes: Uint8Array) => {
+        if (aborted) return;
+        try {
+          controller.enqueue(bytes);
+        } catch {
+          aborted = true;
+        }
+      };
+
+      const keepaliveTimer = setInterval(() => {
+        safeEnqueue(formatSseComment("keepalive"));
+      }, KEEPALIVE_INTERVAL_MS);
+
+      try {
+        safeEnqueue(
+          formatSseEvent("meta", {
+            chatId,
+            userMessageId,
+            assistantMessageId,
+            thinkLonger,
+            mock: useMock,
+          }),
+        );
+
+        let finishReason: "stop" | "length" | "aborted" | null = "stop";
+
+        if (useMock) {
+          const mockText = buildMockReplyMarkdown(
+            latestUserContent,
+            thinkLonger,
+            displayName,
+          );
+          const chunks = splitTextIntoStreamChunks(mockText, 22);
+          for (const chunk of chunks) {
+            if (aborted || req.signal.aborted) {
+              finishReason = "aborted";
+              break;
+            }
+            accumulatedContent += chunk;
+            safeEnqueue(formatSseEvent("delta", { text: chunk }));
+            await new Promise((resolve) => setTimeout(resolve, 12));
+          }
+        } else {
+          const ttfbTimer = setTimeout(() => upstreamAbort.abort(), TTFB_TIMEOUT_MS);
+          const totalTimer = setTimeout(() => upstreamAbort.abort(), TOTAL_TIMEOUT_MS);
+
+          try {
+            const upstreamRes = await fetch(NVIDIA_CHAT_COMPLETIONS_URL, {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${nvidiaApiKey}`,
+                "Content-Type": "application/json",
+                Accept: "text/event-stream",
+              },
+              body: JSON.stringify(
+                buildNvidiaChatPayload({
+                  systemPrompt,
+                  messages: contextMessages,
+                  thinkLonger,
+                }),
+              ),
+              signal: upstreamAbort.signal,
+            });
+
+            clearTimeout(ttfbTimer);
+
+            if (!upstreamRes.ok || !upstreamRes.body) {
+              console.error("NVIDIA upstream non-OK status:", upstreamRes.status);
+              const errCode: ErrorCode =
+                upstreamRes.status === 202 ? "UPSTREAM_TIMEOUT" : "UPSTREAM_ERROR";
+              const errMsg =
+                upstreamRes.status === 429
+                  ? "Hoshi is busy right now. Please try again in a moment."
+                  : "Hoshi ran into a hiccup. Please try again.";
+              await persistAssistantMessage("error", errCode);
+              safeEnqueue(
+                formatSseEvent("error", {
+                  code: errCode,
+                  message: errMsg,
+                  retryable: true,
+                }),
+              );
+              return;
+            }
+
+            const reader = upstreamRes.body.getReader();
+            const decoder = new TextDecoder();
+            const stripper = new ThinkTagStripper();
+            let lineBuffer = "";
+
+            while (true) {
+              if (aborted || req.signal.aborted) {
+                finishReason = "aborted";
+                break;
+              }
+              const { value, done } = await reader.read();
+              if (done) break;
+
+              lineBuffer += decoder.decode(value, { stream: true });
+              const lines = lineBuffer.split(/\r?\n/);
+              lineBuffer = lines.pop() ?? "";
+
+              for (const rawLine of lines) {
+                const line = rawLine.trim();
+                if (!line.startsWith("data:")) continue;
+                const dataStr = line.slice(5).trim();
+                if (!dataStr || dataStr === "[DONE]") continue;
+
+                try {
+                  const parsed = JSON.parse(dataStr);
+                  const choice = parsed?.choices?.[0];
+                  if (choice?.finish_reason === "length") {
+                    finishReason = "length";
+                  }
+                  // CRITICAL: Never forward or persist delta.reasoning_content.
+                  const deltaContent = choice?.delta?.content;
+                  if (typeof deltaContent === "string" && deltaContent.length > 0) {
+                    const cleanDelta = stripper.push(deltaContent);
+                    if (cleanDelta.length > 0) {
+                      accumulatedContent += cleanDelta;
+                      safeEnqueue(formatSseEvent("delta", { text: cleanDelta }));
+                    }
+                  }
+                } catch {
+                  // Ignore malformed SSE keepalive/partial JSON lines safely.
+                }
+              }
+            }
+
+            const tail = stripper.flush();
+            if (!aborted && tail.length > 0) {
+              accumulatedContent += tail;
+              safeEnqueue(formatSseEvent("delta", { text: tail }));
+            }
+          } finally {
+            clearTimeout(ttfbTimer);
+            clearTimeout(totalTimer);
+          }
+        }
+
+        if (aborted || req.signal.aborted) {
+          await persistAssistantMessage("stopped", null);
+          return;
+        }
+
+        await persistAssistantMessage("complete", null);
+
+        if (shouldAutoTitle) {
+          const title = await generateAutoTitle({
+            prompt: latestUserContent,
+            useMock,
+            nvidiaApiKey,
+          });
+          await userClient
+            .from("chats")
+            .update({ title })
+            .eq("id", chatId)
+            .eq("title_is_auto", true);
+          safeEnqueue(formatSseEvent("title", { chatId, title }));
+        }
+
+        safeEnqueue(
+          formatSseEvent("done", {
+            chatId,
+            assistantMessageId,
+            status: "complete",
+            finishReason,
+          }),
+        );
+      } catch (err) {
+        if (aborted || req.signal.aborted) {
+          await persistAssistantMessage("stopped", null);
+          return;
+        }
+
+        const isAbortErr = err instanceof DOMException && err.name === "AbortError";
+        const code: ErrorCode = isAbortErr ? "UPSTREAM_TIMEOUT" : "UPSTREAM_ERROR";
+        const msg = isAbortErr
+          ? "Hoshi took too long to respond. Please try again."
+          : "Hoshi ran into a hiccup. Please try again.";
+
+        console.error("Chat stream failure:", code);
+        await persistAssistantMessage("error", code);
+        safeEnqueue(
+          formatSseEvent("error", {
+            code,
+            message: msg,
+            retryable: true,
+          }),
+        );
+      } finally {
+        clearInterval(keepaliveTimer);
+        req.signal.removeEventListener("abort", onClientAbort);
+        try {
+          controller.close();
+        } catch {
+          // Stream already closed
+        }
+      }
+    },
+    cancel() {
+      aborted = true;
+      upstreamAbort.abort();
+      scheduleBackground(persistAssistantMessage("stopped", null));
+    },
+  });
+
+  return new Response(stream, {
+    status: 200,
+    headers: {
+      ...corsHeaders,
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
+      "X-Chat-Id": chatId,
+      "X-Message-Id": assistantMessageId,
+      "X-RateLimit-Remaining-Minute": String(rate.remaining_minute ?? 0),
+      "X-RateLimit-Remaining-Day": String(rate.remaining_day ?? 0),
+    },
+  });
+});
