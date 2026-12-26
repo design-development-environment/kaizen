@@ -1,0 +1,30 @@
+name: Backend CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  backend-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Check for tracked env files or NVIDIA key leaks
+        run: |
+          if git ls-files | grep -E '^supabase/\.env(\.|$)'; then
+            echo "ERROR: supabase/.env must never be committed"
+            exit 1
+          fi
+          if git grep -nE 'nvapi-[A-Za-z0-9_-]{8,}' -- ':!supabase/tests/'; then
+            echo "ERROR: Potential NVIDIA API key detected in repository"
+            exit 1
+          fi
+
+      - name: Run backend unit tests
+        run: node --test supabase/tests/backend.test.mjs
