@@ -1,0 +1,125 @@
+name: Release Desktop (Tauri v2)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish"
+        required: true
+        default: "v0.1.0"
+
+jobs:
+  build-desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            bundles: nsis
+            artifact: kaizen-windows-exe
+            ext: exe
+          - os: macos-latest
+            bundles: app,dmg
+            artifact: kaizen-macos-dmg
+            ext: dmg
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verify required Vite environment variables
+        shell: bash
+        env:
+          VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY }}
+        run: |
+          if [ -z "$VITE_SUPABASE_URL" ] || [ -z "$VITE_SUPABASE_ANON_KEY" ]; then
+            echo "ERROR: VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY repository variables must be set."
+            exit 1
+          fi
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Secret prefix scan
+        run: npm run check:secrets
+
+      - name: Build Tauri desktop bundle (${{ matrix.bundles }})
+        env:
+          VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY }}
+        run: npx --workspace=@kaizen/desktop tauri build --bundles ${{ matrix.bundles }}
+
+      - name: Collect installer artifact
+        shell: bash
+        run: |
+          mkdir -p dist-installer
+          shopt -s globstar nullglob
+          files=(apps/desktop/src-tauri/target/release/bundle/**/*.${{ matrix.ext }})
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "ERROR: No .${{ matrix.ext }} installer produced."
+            exit 1
+          fi
+          cp "${files[@]}" dist-installer/
+          ls -lh dist-installer/
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist-installer/*
+          if-no-files-found: error
+
+  publish-prerelease:
+    needs: build-desktop
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download Windows installer
+        uses: actions/download-artifact@v4
+        with:
+          name: kaizen-windows-exe
+          path: release-assets
+
+      - name: Download macOS installer
+        uses: actions/download-artifact@v4
+        with:
+          name: kaizen-macos-dmg
+          path: release-assets
+
+      - name: List collected assets
+        run: ls -lh release-assets/
+
+      - name: Create or update GitHub pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --repo "${{ github.repository }}" --clobber
+          else
+            gh release create "$TAG" release-assets/* \
+              --repo "${{ github.repository }}" \
+              --prerelease \
+              --target "${{ github.sha }}" \
+              --title "Kaizen $TAG" \
+              --notes "Kaizen $TAG pre-release (Windows .exe and macOS .dmg). Unsigned pre-release builds connected to live Supabase + Hoshi."
+          fi
