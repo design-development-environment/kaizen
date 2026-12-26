@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { KaizenApp } from '../components/KaizenApp';
 import { createMockBackend } from '../lib/mockBackend';
@@ -96,7 +96,8 @@ describe('KaizenApp', () => {
 
     // Pin chat -> moves under Pinned section
     await user.click(screen.getByRole('button', { name: /^Pin /i }));
-    expect(await screen.findByText(/^Pinned$/i)).toBeInTheDocument();
+    const chatHistoryNav = screen.getByRole('navigation', { name: /chat history/i });
+    expect(await within(chatHistoryNav).findByText(/^Pinned$/i)).toBeInTheDocument();
 
     // Create a project in sidebar
     await user.click(screen.getByRole('button', { name: /new project/i }));

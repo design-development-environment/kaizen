@@ -8,6 +8,7 @@ import {
   Image as ImageIcon,
   RefreshCw,
   Square,
+  Star,
   ThumbsDown,
   ThumbsUp,
 } from 'lucide-react';
@@ -27,10 +28,12 @@ export interface ChatViewProps {
   isOffline: boolean;
   userDisplayName?: string;
   messageFeedback?: Record<string, MessageFeedbackValue>;
+  starredMessageIds?: ReadonlySet<string>;
   onStop: () => void;
   onRegenerate: () => void;
   onCopyMessage: (text: string) => void;
   onFeedback?: (messageId: string, value: MessageFeedbackValue) => void;
+  onToggleStarMessage?: (message: ChatMessage) => void;
 }
 
 function formatMessageTime(iso: string): string {
@@ -57,10 +60,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
   isOffline,
   userDisplayName = 'You',
   messageFeedback = {},
+  starredMessageIds,
   onStop,
   onRegenerate,
   onCopyMessage,
   onFeedback,
+  onToggleStarMessage,
 }) => {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [stickToBottom, setStickToBottom] = useState(true);
@@ -184,6 +189,25 @@ export const ChatView: React.FC<ChatViewProps> = ({
                           <span>{copiedId === msg.id ? 'Copied' : 'Copy'}</span>
                         </span>
                       </Squircle>
+                      {onToggleStarMessage ? (
+                        <Squircle
+                          as="button"
+                          type="button"
+                          inline
+                          cornerRadius={8}
+                          className={`kz-msg-action-btn kz-like-btn${starredMessageIds?.has(msg.id) ? ' is-starred' : ''}`}
+                          aria-label={
+                            starredMessageIds?.has(msg.id) ? 'Unstar message' : 'Star message'
+                          }
+                          aria-pressed={starredMessageIds?.has(msg.id) ?? false}
+                          onClick={() => onToggleStarMessage(msg)}
+                        >
+                          <Star
+                            size={13}
+                            fill={starredMessageIds?.has(msg.id) ? 'currentColor' : 'none'}
+                          />
+                        </Squircle>
+                      ) : null}
                     </div>
                   </div>
                 </article>
@@ -294,6 +318,26 @@ export const ChatView: React.FC<ChatViewProps> = ({
                           {copiedId === msg.id ? <Check size={13} /> : <Copy size={13} />}
                           <span>{copiedId === msg.id ? 'Copied' : 'Copy'}</span>
                         </span>
+                      </Squircle>
+                    ) : null}
+
+                    {visibleContent && !isStreamingThis && onToggleStarMessage ? (
+                      <Squircle
+                        as="button"
+                        type="button"
+                        inline
+                        cornerRadius={8}
+                        className={`kz-msg-action-btn kz-like-btn${starredMessageIds?.has(msg.id) ? ' is-starred' : ''}`}
+                        aria-label={
+                          starredMessageIds?.has(msg.id) ? 'Unstar message' : 'Star message'
+                        }
+                        aria-pressed={starredMessageIds?.has(msg.id) ?? false}
+                        onClick={() => onToggleStarMessage(msg)}
+                      >
+                        <Star
+                          size={13}
+                          fill={starredMessageIds?.has(msg.id) ? 'currentColor' : 'none'}
+                        />
                       </Squircle>
                     ) : null}
 

@@ -10,12 +10,19 @@ import { getKaizenEnv, isTauriRuntime } from '../lib/env';
 import { friendlyErrorMessage } from '../lib/errors';
 import {
   clearWorkspaceState,
+  createDuplicateChatId,
+  createFolderId,
   createProjectId,
+  createPromptId,
   emptyWorkspaceState,
   loadWorkspaceState,
+  MAX_TAGS_PER_CHAT,
+  normalizeTag,
   saveWorkspaceState,
+  type IndexedFileEntry,
   type LocalWorkspaceState,
   type MessageFeedbackValue,
+  type SidebarFilter,
 } from '../lib/localWorkspace';
 import { stripReasoningTags } from '../lib/sanitize';
 import { applyTheme, watchSystemTheme } from '../lib/theme';
@@ -30,6 +37,7 @@ import type {
 } from '../types';
 import { AuthScreen } from './AuthScreen';
 import { ChatView } from './ChatView';
+import { CommandPalette, type HubTab } from './CommandPalette';
 import { Composer, type ComposerAttachment } from './Composer';
 import { ConfirmDialog } from './ConfirmDialog';
 import { OfflineBanner } from './OfflineBanner';
@@ -38,6 +46,7 @@ import { Sidebar } from './Sidebar';
 import { Squircle } from './Squircle';
 import { TopBar } from './TopBar';
 import { WelcomeScreen } from './WelcomeScreen';
+import { WorkspaceHubDialog } from './WorkspaceHubDialog';
 
 export interface KaizenAppProps {
   backend?: KaizenBackend;
@@ -81,6 +90,14 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
     () => emptyWorkspaceState(),
   );
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
+  const [activeFolderId, setActiveFolderId] = useState<string | null>(null);
+  const [activeTag, setActiveTag] = useState<string | null>(null);
+  const [activeFilter, setActiveFilter] = useState<SidebarFilter>('all');
+  const [multiSelectMode, setMultiSelectMode] = useState(false);
+  const [selectedChatIds, setSelectedChatIds] = useState<Set<string>>(() => new Set());
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [hubOpen, setHubOpen] = useState(false);
+  const [hubTab, setHubTab] = useState<HubTab>('files');
   const [thinkLonger, setThinkLonger] = useState(false);
   const [streamingMessageId, setStreamingMessageId] = useState<string | null>(null);
   const [pendingStream, setPendingStream] = useState(false);
@@ -147,6 +164,32 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
     () => new Set(workspaceState.pinnedChatIds),
     [workspaceState.pinnedChatIds],
   );
+  const archivedChatIds = useMemo(
+    () => new Set(workspaceState.archivedChatIds),
+    [workspaceState.archivedChatIds],
+  );
+  const unreadChatIds = useMemo(
+    () => new Set(workspaceState.unreadChatIds),
+    [workspaceState.unreadChatIds],
+  );
+  const starredMessageIds = useMemo(
+    () => new Set(Object.keys(workspaceState.starredMessages)),
+    [workspaceState.starredMessages],
+  );
+  const mergedChats = useMemo(() => {
+    const locals = Object.values(workspaceState.duplicateChats).map((d) => d.summary);
+    return [...chats, ...locals].sort(
+      (a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime(),
+    );
+  }, [chats, workspaceState.duplicateChats]);
+  const indexedFiles = useMemo(
+    () => Object.values(workspaceState.fileIndex),
+    [workspaceState.fileIndex],
+  );
+  const starredList = useMemo(
+    () => Object.values(workspaceState.starredMessages),
+    [workspaceState.starredMessages],
+  );
   const streamingChatId = useMemo(() => {
     if (!isStreamActive) return null;
     return activeChatId;
@@ -173,6 +216,11 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
       return;
     }
     setWorkspaceState(loadWorkspaceState(session.user.id));
+    setActiveFolderId(null);
+    setActiveTag(null);
+    setActiveFilter('all');
+    setMultiSelectMode(false);
+    setSelectedChatIds(new Set());
   }, [session?.user.id]);
 
   const showToast = useCallback((msg: string) => {
@@ -429,6 +477,466 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
     [mutateWorkspace],
   );
 
+  const indexMessageFiles = useCallback(
+    (chatId: string, chatTitle: string, msgs: ChatMessage[]) => {
+      const additions: Record<string, IndexedFileEntry> = {};
+      for (const m of msgs) {
+        if (!Array.isArray(m.attachments) || m.attachments.length === 0) continue;
+        m.attachments.forEach((att, idx) => {
+          const id = `${m.id}:${idx}:${att.name}`;
+          additions[id] = {
+            id,
+            chatId,
+            chatTitle,
+            messageId: m.id,
+            createdAt: m.created_at,
+            attachment: att,
+          };
+        });
+      }
+      if (Object.keys(additions).length === 0) return;
+      mutateWorkspace((prev) => ({
+        ...prev,
+        fileIndex: { ...prev.fileIndex, ...additions },
+      }));
+    },
+    [mutateWorkspace],
+  );
+
+  const handleToggleArchiveChat = useCallback(
+    (chatId: string) => {
+      mutateWorkspace((prev) => {
+        const exists = prev.archivedChatIds.includes(chatId);
+        return {
+          ...prev,
+          archivedChatIds: exists
+            ? prev.archivedChatIds.filter((id) => id !== chatId)
+            : [chatId, ...prev.archivedChatIds],
+          pinnedChatIds: exists
+            ? prev.pinnedChatIds
+            : prev.pinnedChatIds.filter((id) => id !== chatId),
+        };
+      });
+    },
+    [mutateWorkspace],
+  );
+
+  const handleToggleUnreadChat = useCallback(
+    (chatId: string) => {
+      mutateWorkspace((prev) => {
+        const exists = prev.unreadChatIds.includes(chatId);
+        return {
+          ...prev,
+          unreadChatIds: exists
+            ? prev.unreadChatIds.filter((id) => id !== chatId)
+            : [chatId, ...prev.unreadChatIds],
+        };
+      });
+    },
+    [mutateWorkspace],
+  );
+
+  const handleAddChatTag = useCallback(
+    (chatId: string, rawTag: string) => {
+      const tag = normalizeTag(rawTag);
+      if (!tag) return;
+      mutateWorkspace((prev) => {
+        const cur = prev.chatTagsMap[chatId] ?? [];
+        if (cur.includes(tag) || cur.length >= MAX_TAGS_PER_CHAT) return prev;
+        return {
+          ...prev,
+          chatTagsMap: { ...prev.chatTagsMap, [chatId]: [...cur, tag] },
+        };
+      });
+    },
+    [mutateWorkspace],
+  );
+
+  const handleRemoveChatTag = useCallback(
+    (chatId: string, tag: string) => {
+      mutateWorkspace((prev) => {
+        const cur = prev.chatTagsMap[chatId] ?? [];
+        const next = cur.filter((t) => t !== tag);
+        const nextMap = { ...prev.chatTagsMap };
+        if (next.length > 0) nextMap[chatId] = next;
+        else delete nextMap[chatId];
+        return { ...prev, chatTagsMap: nextMap };
+      });
+      setActiveTag((cur) => (cur === tag ? null : cur));
+    },
+    [mutateWorkspace],
+  );
+
+  const handleCreateFolder = useCallback(
+    (name: string) => {
+      const id = createFolderId();
+      mutateWorkspace((prev) => ({
+        ...prev,
+        folders: [
+          ...prev.folders,
+          { id, name, collapsed: false, created_at: new Date().toISOString() },
+        ],
+      }));
+      showToast(`Folder “${name}” created`);
+    },
+    [mutateWorkspace, showToast],
+  );
+
+  const handleRenameFolder = useCallback(
+    (folderId: string, name: string) => {
+      mutateWorkspace((prev) => ({
+        ...prev,
+        folders: prev.folders.map((f) => (f.id === folderId ? { ...f, name } : f)),
+      }));
+    },
+    [mutateWorkspace],
+  );
+
+  const handleToggleFolderCollapse = useCallback(
+    (folderId: string) => {
+      mutateWorkspace((prev) => ({
+        ...prev,
+        folders: prev.folders.map((f) =>
+          f.id === folderId ? { ...f, collapsed: !f.collapsed } : f,
+        ),
+      }));
+    },
+    [mutateWorkspace],
+  );
+
+  const handleDeleteFolder = useCallback(
+    (folderId: string) => {
+      mutateWorkspace((prev) => {
+        const nextMap = { ...prev.chatFolderMap };
+        for (const [chatId, fid] of Object.entries(nextMap)) {
+          if (fid === folderId) delete nextMap[chatId];
+        }
+        return {
+          ...prev,
+          folders: prev.folders.filter((f) => f.id !== folderId),
+          chatFolderMap: nextMap,
+        };
+      });
+      setActiveFolderId((cur) => (cur === folderId ? null : cur));
+    },
+    [mutateWorkspace],
+  );
+
+  const handleAssignChatFolder = useCallback(
+    (chatId: string, folderId: string | null) => {
+      mutateWorkspace((prev) => {
+        const nextMap = { ...prev.chatFolderMap };
+        if (folderId) nextMap[chatId] = folderId;
+        else delete nextMap[chatId];
+        return { ...prev, chatFolderMap: nextMap };
+      });
+    },
+    [mutateWorkspace],
+  );
+
+  const handleRenameProject = useCallback(
+    (projectId: string, name: string) => {
+      mutateWorkspace((prev) => ({
+        ...prev,
+        projects: prev.projects.map((p) => (p.id === projectId ? { ...p, name } : p)),
+      }));
+    },
+    [mutateWorkspace],
+  );
+
+  const handleToggleProjectCollapse = useCallback(
+    (projectId: string) => {
+      mutateWorkspace((prev) => ({
+        ...prev,
+        projects: prev.projects.map((p) =>
+          p.id === projectId ? { ...p, collapsed: !p.collapsed } : p,
+        ),
+      }));
+    },
+    [mutateWorkspace],
+  );
+
+  const handleSoftDeleteChat = useCallback(
+    (chat: ChatSummary) => {
+      mutateWorkspace((prev) => ({
+        ...prev,
+        deletedChats: {
+          ...prev.deletedChats,
+          [chat.id]: { chat, deletedAt: new Date().toISOString() },
+        },
+        pinnedChatIds: prev.pinnedChatIds.filter((id) => id !== chat.id),
+      }));
+      if (activeChatIdRef.current === chat.id) {
+        cancelActiveStream(false);
+        setActiveChatId(null);
+        setMessages([]);
+      }
+      showToast('Moved to Trash');
+    },
+    [mutateWorkspace, cancelActiveStream, showToast],
+  );
+
+  const handleRestoreChat = useCallback(
+    (chatId: string) => {
+      mutateWorkspace((prev) => {
+        const nextDeleted = { ...prev.deletedChats };
+        delete nextDeleted[chatId];
+        return { ...prev, deletedChats: nextDeleted };
+      });
+      showToast('Chat restored');
+    },
+    [mutateWorkspace, showToast],
+  );
+
+  const handleEmptyTrash = useCallback(async () => {
+    const entries = Object.values(workspaceState.deletedChats);
+    if (entries.length === 0) return;
+    for (const entry of entries) {
+      if (workspaceState.duplicateChats[entry.chat.id]) continue;
+      try {
+        await backend.deleteChat(entry.chat.id);
+      } catch {
+        // Ignore individual remote failure; local bin stays consistent for what succeeded.
+      }
+    }
+    const deletedSet = new Set(entries.map((e) => e.chat.id));
+    setChats((prev) => prev.filter((c) => !deletedSet.has(c.id)));
+    mutateWorkspace((prev) => {
+      const nextDuplicates = { ...prev.duplicateChats };
+      for (const id of deletedSet) delete nextDuplicates[id];
+      return { ...prev, deletedChats: {}, duplicateChats: nextDuplicates };
+    });
+    showToast('Trash emptied');
+  }, [workspaceState.deletedChats, workspaceState.duplicateChats, backend, mutateWorkspace, showToast]);
+
+  const handleDuplicateChat = useCallback(
+    async (chatId: string) => {
+      const source = mergedChats.find((c) => c.id === chatId);
+      if (!source || !session) return;
+      let sourceMessages: ChatMessage[] = [];
+      if (workspaceState.duplicateChats[chatId]) {
+        sourceMessages = workspaceState.duplicateChats[chatId].messages;
+      } else if (activeChatIdRef.current === chatId && messages.length > 0) {
+        sourceMessages = messages;
+      } else {
+        try {
+          sourceMessages = await backend.listMessages(chatId);
+        } catch {
+          sourceMessages = [];
+        }
+      }
+      const dupId = createDuplicateChatId();
+      const nowIso = new Date().toISOString();
+      const summary: ChatSummary = {
+        id: dupId,
+        title: `${source.title} (copy)`.slice(0, 120),
+        title_is_auto: false,
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
+      const clonedMessages = sourceMessages.map((m, idx) => ({
+        ...m,
+        id: `${dupId}-msg-${idx}`,
+        chat_id: dupId,
+      }));
+      mutateWorkspace((prev) => ({
+        ...prev,
+        duplicateChats: {
+          ...prev.duplicateChats,
+          [dupId]: { summary, messages: clonedMessages },
+        },
+      }));
+      setActiveChatId(dupId);
+      setMessages(clonedMessages);
+      showToast('Chat duplicated');
+    },
+    [mergedChats, session, workspaceState.duplicateChats, messages, backend, mutateWorkspace, showToast],
+  );
+
+  const handleToggleStarMessage = useCallback(
+    (msg: ChatMessage) => {
+      const chatTitle =
+        mergedChats.find((c) => c.id === msg.chat_id)?.title ?? 'Chat';
+      mutateWorkspace((prev) => {
+        const next = { ...prev.starredMessages };
+        if (next[msg.id]) {
+          delete next[msg.id];
+        } else {
+          next[msg.id] = {
+            messageId: msg.id,
+            chatId: msg.chat_id,
+            chatTitle,
+            role: msg.role,
+            snippet: stripReasoningTags(msg.content).trim().slice(0, 180) || '(attachment)',
+            createdAt: new Date().toISOString(),
+          };
+        }
+        return { ...prev, starredMessages: next };
+      });
+    },
+    [mergedChats, mutateWorkspace],
+  );
+
+  const handleCreatePrompt = useCallback(
+    (title: string, body: string) => {
+      const id = createPromptId();
+      mutateWorkspace((prev) => ({
+        ...prev,
+        savedPrompts: [
+          { id, title, body, created_at: new Date().toISOString() },
+          ...prev.savedPrompts,
+        ],
+      }));
+      showToast('Prompt saved');
+    },
+    [mutateWorkspace, showToast],
+  );
+
+  const handleUpdatePrompt = useCallback(
+    (id: string, title: string, body: string) => {
+      mutateWorkspace((prev) => ({
+        ...prev,
+        savedPrompts: prev.savedPrompts.map((p) =>
+          p.id === id ? { ...p, title, body } : p,
+        ),
+      }));
+    },
+    [mutateWorkspace],
+  );
+
+  const handleDeletePrompt = useCallback(
+    (id: string) => {
+      mutateWorkspace((prev) => ({
+        ...prev,
+        savedPrompts: prev.savedPrompts.filter((p) => p.id !== id),
+      }));
+    },
+    [mutateWorkspace],
+  );
+
+  const handleToggleMultiSelect = useCallback(() => {
+    setMultiSelectMode((prev) => {
+      if (prev) setSelectedChatIds(new Set());
+      return !prev;
+    });
+  }, []);
+
+  const handleToggleSelectChat = useCallback((chatId: string) => {
+    setSelectedChatIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(chatId)) next.delete(chatId);
+      else next.add(chatId);
+      return next;
+    });
+  }, []);
+
+  const handleBulkPin = useCallback(
+    (chatIds: string[]) => {
+      mutateWorkspace((prev) => {
+        const merged = new Set([...prev.pinnedChatIds, ...chatIds]);
+        return { ...prev, pinnedChatIds: Array.from(merged) };
+      });
+      setSelectedChatIds(new Set());
+      setMultiSelectMode(false);
+    },
+    [mutateWorkspace],
+  );
+
+  const handleBulkArchive = useCallback(
+    (chatIds: string[], archive: boolean) => {
+      mutateWorkspace((prev) => {
+        const set = new Set(prev.archivedChatIds);
+        for (const id of chatIds) {
+          if (archive) set.add(id);
+          else set.delete(id);
+        }
+        return { ...prev, archivedChatIds: Array.from(set) };
+      });
+      setSelectedChatIds(new Set());
+      setMultiSelectMode(false);
+    },
+    [mutateWorkspace],
+  );
+
+  const handleBulkMoveProject = useCallback(
+    (chatIds: string[], projectId: string | null) => {
+      mutateWorkspace((prev) => {
+        const nextMap = { ...prev.chatProjectMap };
+        for (const id of chatIds) {
+          if (projectId) nextMap[id] = projectId;
+          else delete nextMap[id];
+        }
+        return { ...prev, chatProjectMap: nextMap };
+      });
+      setSelectedChatIds(new Set());
+      setMultiSelectMode(false);
+    },
+    [mutateWorkspace],
+  );
+
+  const handleBulkMoveFolder = useCallback(
+    (chatIds: string[], folderId: string | null) => {
+      mutateWorkspace((prev) => {
+        const nextMap = { ...prev.chatFolderMap };
+        for (const id of chatIds) {
+          if (folderId) nextMap[id] = folderId;
+          else delete nextMap[id];
+        }
+        return { ...prev, chatFolderMap: nextMap };
+      });
+      setSelectedChatIds(new Set());
+      setMultiSelectMode(false);
+    },
+    [mutateWorkspace],
+  );
+
+  const handleBulkDelete = useCallback(
+    (chatIds: string[]) => {
+      const idSet = new Set(chatIds);
+      const nowIso = new Date().toISOString();
+      mutateWorkspace((prev) => {
+        const nextDeleted = { ...prev.deletedChats };
+        for (const chat of mergedChats) {
+          if (idSet.has(chat.id)) {
+            nextDeleted[chat.id] = { chat, deletedAt: nowIso };
+          }
+        }
+        return {
+          ...prev,
+          deletedChats: nextDeleted,
+          pinnedChatIds: prev.pinnedChatIds.filter((id) => !idSet.has(id)),
+        };
+      });
+      if (activeChatIdRef.current && idSet.has(activeChatIdRef.current)) {
+        cancelActiveStream(false);
+        setActiveChatId(null);
+        setMessages([]);
+      }
+      setSelectedChatIds(new Set());
+      setMultiSelectMode(false);
+      showToast(`Moved ${chatIds.length} chat(s) to Trash`);
+    },
+    [mergedChats, mutateWorkspace, cancelActiveStream, showToast],
+  );
+
+  const handleResizeSidebar = useCallback(
+    (width: number) => {
+      mutateWorkspace((prev) => ({ ...prev, sidebarWidth: width }));
+    },
+    [mutateWorkspace],
+  );
+
+  const handleSetThemeQuick = useCallback(
+    (theme: ThemeMode) => {
+      applyTheme(theme);
+      setSession((cur) =>
+        cur ? { ...cur, settings: { ...cur.settings, theme } } : null,
+      );
+      void backend.updateSettings({ theme }).catch(() => {});
+    },
+    [backend],
+  );
+
   const handleMessageFeedback = useCallback(
     (messageId: string, value: MessageFeedbackValue) => {
       mutateWorkspace((prev) => {
@@ -475,12 +983,26 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
       setActiveChatId(chatId);
       clearAttachments();
       setDraft(workspaceState.drafts[chatId] ?? '');
+      // Clear unread indicator when opening chat
+      mutateWorkspace((prev) =>
+        prev.unreadChatIds.includes(chatId)
+          ? { ...prev, unreadChatIds: prev.unreadChatIds.filter((id) => id !== chatId) }
+          : prev,
+      );
+      if (workspaceState.duplicateChats[chatId]) {
+        setMessages(workspaceState.duplicateChats[chatId].messages);
+        setMessagesLoading(false);
+        if (isNarrowViewport()) setSidebarCollapsed(true);
+        return;
+      }
       setMessagesLoading(true);
       if (isNarrowViewport()) setSidebarCollapsed(true);
       try {
         const list = await backend.listMessages(chatId);
         if (activeChatIdRef.current === chatId) {
           setMessages(list);
+          const chatTitle = mergedChats.find((c) => c.id === chatId)?.title ?? 'Chat';
+          indexMessageFiles(chatId, chatTitle, list);
         }
       } catch {
         if (activeChatIdRef.current === chatId) {
@@ -492,7 +1014,17 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
         }
       }
     },
-    [backend, messages.length, cancelActiveStream, clearAttachments, workspaceState.drafts],
+    [
+      backend,
+      messages.length,
+      cancelActiveStream,
+      clearAttachments,
+      workspaceState.drafts,
+      workspaceState.duplicateChats,
+      mutateWorkspace,
+      mergedChats,
+      indexMessageFiles,
+    ],
   );
 
   // Global keyboard shortcuts
@@ -503,7 +1035,10 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
       if (mod && e.key.toLowerCase() === 'n') {
         e.preventDefault();
         handleNewChat();
-      } else if (mod && (e.key.toLowerCase() === 'k' || e.key.toLowerCase() === 'f')) {
+      } else if (mod && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((prev) => !prev);
+      } else if (mod && e.key.toLowerCase() === 'f') {
         e.preventDefault();
         setSidebarCollapsed(false);
         setTimeout(() => searchInputRef.current?.focus(), 40);
@@ -516,7 +1051,14 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
       } else if (mod && e.key === ',') {
         e.preventDefault();
         setSettingsOpen(true);
-      } else if (e.key === 'Escape' && isStreamActive && !settingsOpen && !pendingDeleteChat) {
+      } else if (
+        e.key === 'Escape' &&
+        isStreamActive &&
+        !settingsOpen &&
+        !pendingDeleteChat &&
+        !paletteOpen &&
+        !hubOpen
+      ) {
         const activeTag = document.activeElement?.tagName;
         if (activeTag !== 'TEXTAREA' && activeTag !== 'INPUT') {
           e.preventDefault();
@@ -534,6 +1076,8 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
     isStreamActive,
     settingsOpen,
     pendingDeleteChat,
+    paletteOpen,
+    hubOpen,
   ]);
 
   // Tauri native menu events
@@ -655,6 +1199,25 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
                     sizeBytes: a.sizeBytes,
                   }))
                 : undefined);
+
+            if (msgAttachments && msgAttachments.length > 0) {
+              const titleForIndex =
+                mergedChats.find((c) => c.id === meta.chatId)?.title ?? 'New chat';
+              indexMessageFiles(meta.chatId, titleForIndex, [
+                {
+                  id: meta.userMessageId,
+                  chat_id: meta.chatId,
+                  user_id: session.user.id,
+                  role: 'user',
+                  content: (opts.prompt ?? '').trim(),
+                  attachments: msgAttachments,
+                  think_longer: meta.thinkLonger,
+                  status: 'complete',
+                  error_code: null,
+                  created_at: new Date().toISOString(),
+                },
+              ]);
+            }
 
             setChats((prev) => {
               const exists = prev.some((c) => c.id === meta.chatId);
@@ -806,6 +1369,8 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
       applyChatApiError,
       clearAttachments,
       mutateWorkspace,
+      mergedChats,
+      indexMessageFiles,
     ],
   );
 
@@ -860,6 +1425,19 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
 
   const handleRenameChat = useCallback(
     async (chatId: string, title: string) => {
+      if (workspaceState.duplicateChats[chatId]) {
+        mutateWorkspace((prev) => ({
+          ...prev,
+          duplicateChats: {
+            ...prev.duplicateChats,
+            [chatId]: {
+              ...prev.duplicateChats[chatId],
+              summary: { ...prev.duplicateChats[chatId].summary, title, title_is_auto: false },
+            },
+          },
+        }));
+        return;
+      }
       try {
         const updated = await backend.renameChat(chatId, title);
         setChats((prev) => prev.map((c) => (c.id === chatId ? updated : c)));
@@ -867,7 +1445,7 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
         showToast('Could not rename chat');
       }
     },
-    [backend, showToast],
+    [backend, showToast, workspaceState.duplicateChats, mutateWorkspace],
   );
 
   const handleConfirmDeleteChat = useCallback(async () => {
@@ -875,8 +1453,17 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
     setDeletingChat(true);
     const id = pendingDeleteChat.id;
     try {
-      await backend.deleteChat(id);
+      if (!workspaceState.duplicateChats[id]) {
+        await backend.deleteChat(id);
+      }
       setChats((prev) => prev.filter((c) => c.id !== id));
+      mutateWorkspace((prev) => {
+        const nextDeleted = { ...prev.deletedChats };
+        delete nextDeleted[id];
+        const nextDuplicates = { ...prev.duplicateChats };
+        delete nextDuplicates[id];
+        return { ...prev, deletedChats: nextDeleted, duplicateChats: nextDuplicates };
+      });
       if (activeChatIdRef.current === id) {
         cancelActiveStream(false);
         setActiveChatId(null);
@@ -888,7 +1475,7 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
     } finally {
       setDeletingChat(false);
     }
-  }, [pendingDeleteChat, backend, showToast, cancelActiveStream]);
+  }, [pendingDeleteChat, backend, showToast, cancelActiveStream, workspaceState.duplicateChats, mutateWorkspace]);
 
   const handleSignIn = async (params: { email: string; password: string }) => {
     setAuthLoading(true);
@@ -988,7 +1575,7 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
     );
   }
 
-  const activeChat = chats.find((c) => c.id === activeChatId) ?? null;
+  const activeChat = mergedChats.find((c) => c.id === activeChatId) ?? null;
   const showWelcome = !activeChatId || (!messagesLoading && messages.length === 0);
 
   const composerElement = (
@@ -1017,31 +1604,84 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
   return (
     <div className="kz-shell">
       <Sidebar
-        chats={chats}
+        chats={mergedChats}
+        deletedChats={workspaceState.deletedChats}
         activeChatId={activeChatId}
         streamingChatId={streamingChatId}
         pinnedChatIds={pinnedChatIds}
+        archivedChatIds={archivedChatIds}
+        unreadChatIds={unreadChatIds}
+        folders={workspaceState.folders}
+        chatFolderMap={workspaceState.chatFolderMap}
+        activeFolderId={activeFolderId}
         projects={workspaceState.projects}
         chatProjectMap={workspaceState.chatProjectMap}
         activeProjectId={activeProjectId}
+        chatTagsMap={workspaceState.chatTagsMap}
+        activeTag={activeTag}
+        activeFilter={activeFilter}
+        sidebarWidth={workspaceState.sidebarWidth}
+        multiSelectMode={multiSelectMode}
+        selectedChatIds={selectedChatIds}
         searchQuery={searchQuery}
         extraMatchedIds={messageMatchedIds}
         collapsed={sidebarCollapsed}
         isLoading={chatsLoading}
         user={session.user}
+        theme={activeTheme}
+        fileCount={indexedFiles.length}
+        promptCount={workspaceState.savedPrompts.length}
+        starredCount={starredList.length}
         searchInputRef={searchInputRef}
         onNewChat={handleNewChat}
         onSelectChat={(id) => void handleSelectChat(id)}
         onSearchChange={setSearchQuery}
+        onFilterChange={setActiveFilter}
+        onTagFilterChange={setActiveTag}
+        onResizeSidebar={handleResizeSidebar}
         onRenameChat={handleRenameChat}
+        onDuplicateChat={(id) => void handleDuplicateChat(id)}
         onTogglePinChat={handleTogglePinChat}
+        onToggleArchiveChat={handleToggleArchiveChat}
+        onToggleUnreadChat={handleToggleUnreadChat}
+        onAddChatTag={handleAddChatTag}
+        onRemoveChatTag={handleRemoveChatTag}
+        onCreateFolder={handleCreateFolder}
+        onRenameFolder={handleRenameFolder}
+        onToggleFolderCollapse={handleToggleFolderCollapse}
+        onDeleteFolder={handleDeleteFolder}
+        onSelectFolder={setActiveFolderId}
+        onAssignChatFolder={handleAssignChatFolder}
         onCreateProject={handleCreateProject}
+        onRenameProject={handleRenameProject}
+        onToggleProjectCollapse={handleToggleProjectCollapse}
         onDeleteProject={handleDeleteProject}
         onSelectProject={setActiveProjectId}
         onAssignChatProject={handleAssignChatProject}
+        onToggleMultiSelect={handleToggleMultiSelect}
+        onToggleSelectChat={handleToggleSelectChat}
+        onSelectAllChats={(ids) => setSelectedChatIds(new Set(ids))}
+        onClearSelectedChats={() => setSelectedChatIds(new Set())}
+        onBulkPin={handleBulkPin}
+        onBulkArchive={handleBulkArchive}
+        onBulkMoveProject={handleBulkMoveProject}
+        onBulkMoveFolder={handleBulkMoveFolder}
+        onBulkDelete={handleBulkDelete}
+        onSoftDeleteChat={handleSoftDeleteChat}
+        onRestoreChat={handleRestoreChat}
+        onEmptyTrash={() => void handleEmptyTrash()}
         onRequestDeleteChat={setPendingDeleteChat}
         onToggleCollapse={handleToggleSidebar}
         onOpenSettings={() => setSettingsOpen(true)}
+        onOpenCommandPalette={() => setPaletteOpen(true)}
+        onOpenHub={(tab) => {
+          setHubTab(tab);
+          setHubOpen(true);
+        }}
+        onSetTheme={handleSetThemeQuick}
+        onSignOut={() => {
+          void backend.signOut().then(() => setSession(null));
+        }}
       />
 
       <main className="kz-main">
@@ -1077,10 +1717,12 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
               isOffline={isOffline}
               userDisplayName={session.user.display_name || 'You'}
               messageFeedback={workspaceState.messageFeedback}
+              starredMessageIds={starredMessageIds}
               onStop={handleStop}
               onRegenerate={() => void handleRegenerate()}
               onCopyMessage={handleCopyMessage}
               onFeedback={handleMessageFeedback}
+              onToggleStarMessage={handleToggleStarMessage}
             />
             <div className="kz-composer-dock">{composerElement}</div>
           </>
@@ -1127,6 +1769,47 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
           await backend.deleteAccount();
           clearWorkspaceState(uid);
           setSession(null);
+        }}
+      />
+
+      <CommandPalette
+        open={paletteOpen}
+        chats={mergedChats.filter((c) => !workspaceState.deletedChats[c.id])}
+        savedPrompts={workspaceState.savedPrompts}
+        theme={activeTheme}
+        onClose={() => setPaletteOpen(false)}
+        onNewChat={handleNewChat}
+        onSelectChat={(id) => void handleSelectChat(id)}
+        onToggleSidebar={handleToggleSidebar}
+        onToggleMultiSelect={handleToggleMultiSelect}
+        onSetTheme={handleSetThemeQuick}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenHub={(tab) => {
+          setHubTab(tab);
+          setHubOpen(true);
+        }}
+        onUsePrompt={(body) => handleDraftChange(draft ? `${draft}\n\n${body}` : body)}
+      />
+
+      <WorkspaceHubDialog
+        open={hubOpen}
+        tab={hubTab}
+        files={indexedFiles}
+        savedPrompts={workspaceState.savedPrompts}
+        starredMessages={starredList}
+        onTabChange={setHubTab}
+        onClose={() => setHubOpen(false)}
+        onOpenChat={(id) => void handleSelectChat(id)}
+        onUsePrompt={(body) => handleDraftChange(draft ? `${draft}\n\n${body}` : body)}
+        onCreatePrompt={handleCreatePrompt}
+        onUpdatePrompt={handleUpdatePrompt}
+        onDeletePrompt={handleDeletePrompt}
+        onUnstarMessage={(messageId) => {
+          mutateWorkspace((prev) => {
+            const next = { ...prev.starredMessages };
+            delete next[messageId];
+            return { ...prev, starredMessages: next };
+          });
         }}
       />
 
