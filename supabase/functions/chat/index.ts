@@ -205,7 +205,68 @@ Deno.serve(async (req: Request): Promise<Response> => {
     }
   }
 
-  // 3. Enforce atomic per-user UTC rate limits (10/min, 200/day)
+  // 3. Validate provider configuration, chat ownership, and regenerate target BEFORE consuming rate limit (L6)
+  const nvidiaApiKey = Deno.env.get("NVIDIA_API_KEY")?.trim() ?? "";
+  const rawProvider = Deno.env.get("CHAT_PROVIDER")?.trim().toLowerCase();
+  const chatProvider = rawProvider || (nvidiaApiKey ? "nvidia" : "mock");
+  const allowMockFallback =
+    (Deno.env.get("ALLOW_MOCK_FALLBACK") ?? "false").trim().toLowerCase() === "true";
+  const useMock = chatProvider === "mock" || (!nvidiaApiKey && allowMockFallback);
+
+  if (!useMock && !nvidiaApiKey) {
+    return jsonErrorResponse(
+      503,
+      "MODEL_UNCONFIGURED",
+      "Hoshi isn't connected yet. Please try again later.",
+      corsHeaders,
+    );
+  }
+
+  let chatId: string | null = null;
+  let chatTitleIsAuto = true;
+  let regenerateLastUser: { id: string; content: string; created_at: string } | null = null;
+
+  if (hasChatId) {
+    chatId = body.chatId as string;
+    const { data: existingChat, error: fetchChatErr } = await userClient
+      .from("chats")
+      .select("id, title_is_auto")
+      .eq("id", chatId)
+      .maybeSingle();
+
+    if (fetchChatErr || !existingChat) {
+      return jsonErrorResponse(
+        404,
+        "CHAT_NOT_FOUND",
+        "This conversation isn't available anymore.",
+        corsHeaders,
+      );
+    }
+    chatTitleIsAuto = existingChat.title_is_auto;
+
+    if (regenerate) {
+      const { data: lastUserMsgs, error: lastUserErr } = await userClient
+        .from("messages")
+        .select("id, content, created_at")
+        .eq("chat_id", chatId)
+        .eq("role", "user")
+        .order("created_at", { ascending: false })
+        .limit(1);
+
+      const lastUser = lastUserMsgs?.[0];
+      if (lastUserErr || !lastUser) {
+        return jsonErrorResponse(
+          400,
+          "NOTHING_TO_REGENERATE",
+          "There's no previous message to regenerate.",
+          corsHeaders,
+        );
+      }
+      regenerateLastUser = lastUser;
+    }
+  }
+
+  // 4. Enforce atomic per-user UTC rate limits (10/min, 200/day) only after all validation passes
   const { data: rateData, error: rateError } = await adminClient.rpc(
     "consume_chat_rate_limit",
     {
@@ -253,11 +314,8 @@ Deno.serve(async (req: Request): Promise<Response> => {
     );
   }
 
-  // 4. Resolve or create chat under user-scoped RLS
-  let chatId: string;
-  let chatTitleIsAuto = true;
-
-  if (!hasChatId) {
+  // 5. Create chat if new, and persist user message or prepare regenerate
+  if (!chatId) {
     const { data: insertedChat, error: createChatErr } = await userClient
       .from("chats")
       .insert({
@@ -278,26 +336,8 @@ Deno.serve(async (req: Request): Promise<Response> => {
     }
     chatId = insertedChat.id;
     chatTitleIsAuto = insertedChat.title_is_auto;
-  } else {
-    chatId = body.chatId as string;
-    const { data: existingChat, error: fetchChatErr } = await userClient
-      .from("chats")
-      .select("id, title_is_auto")
-      .eq("id", chatId)
-      .maybeSingle();
-
-    if (fetchChatErr || !existingChat) {
-      return jsonErrorResponse(
-        404,
-        "CHAT_NOT_FOUND",
-        "This conversation isn't available anymore.",
-        corsHeaders,
-      );
-    }
-    chatTitleIsAuto = existingChat.title_is_auto;
   }
 
-  // 5. Persist user message or prepare regenerate
   let userMessageId: string;
   let latestUserContent: string;
 
@@ -326,24 +366,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
     userMessageId = userMsg.id;
     latestUserContent = userMsg.content;
   } else {
-    const { data: lastUserMsgs, error: lastUserErr } = await userClient
-      .from("messages")
-      .select("id, content, created_at")
-      .eq("chat_id", chatId)
-      .eq("role", "user")
-      .order("created_at", { ascending: false })
-      .limit(1);
-
-    const lastUser = lastUserMsgs?.[0];
-    if (lastUserErr || !lastUser) {
-      return jsonErrorResponse(
-        400,
-        "NOTHING_TO_REGENERATE",
-        "There's no previous message to regenerate.",
-        corsHeaders,
-      );
-    }
-
+    const lastUser = regenerateLastUser!;
     userMessageId = lastUser.id;
     latestUserContent = lastUser.content;
 
@@ -356,24 +379,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
       .gte("created_at", lastUser.created_at);
   }
 
-  // 6. Check provider configuration before creating streaming message row
-  const nvidiaApiKey = Deno.env.get("NVIDIA_API_KEY")?.trim() ?? "";
-  const rawProvider = Deno.env.get("CHAT_PROVIDER")?.trim().toLowerCase();
-  const chatProvider = rawProvider || (nvidiaApiKey ? "nvidia" : "mock");
-  const allowMockFallback =
-    (Deno.env.get("ALLOW_MOCK_FALLBACK") ?? "false").trim().toLowerCase() === "true";
-  const useMock = chatProvider === "mock" || (!nvidiaApiKey && allowMockFallback);
-
-  if (!useMock && !nvidiaApiKey) {
-    return jsonErrorResponse(
-      503,
-      "MODEL_UNCONFIGURED",
-      "Hoshi isn't connected yet. Please try again later.",
-      corsHeaders,
-    );
-  }
-
-  // 7. Insert placeholder assistant message row
+  // 6. Insert placeholder assistant message row
   const { data: assistantMsg, error: assistantErr } = await userClient
     .from("messages")
     .insert({

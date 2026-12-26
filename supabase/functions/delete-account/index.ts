@@ -1,5 +1,31 @@
 import { buildCorsHeaders } from "../_shared/cors.ts";
 import { jsonErrorResponse, requireAuthenticatedUser } from "../_shared/auth.ts";
+import { consumeFixedWindowToken } from "../_shared/hoshi.ts";
+
+interface DeleteAccountRateLimitResult {
+  allowed: boolean;
+  limit: number;
+  remaining_minute: number;
+  retry_after_seconds: number;
+}
+
+const IP_MINUTE_LIMIT = 15;
+const USER_MINUTE_LIMIT = 3;
+const WINDOW_MS = 60_000;
+const ipBuckets = new Map<string, { windowStartMs: number; count: number }>();
+
+function getClientIp(req: Request): string {
+  const forwarded = req.headers.get("x-forwarded-for");
+  if (forwarded) {
+    const first = forwarded.split(",")[0]?.trim();
+    if (first) return first;
+  }
+  return (
+    req.headers.get("cf-connecting-ip")?.trim() ||
+    req.headers.get("x-real-ip")?.trim() ||
+    "unknown"
+  );
+}
 
 Deno.serve(async (req: Request): Promise<Response> => {
   const corsHeaders = buildCorsHeaders(
@@ -20,6 +46,32 @@ Deno.serve(async (req: Request): Promise<Response> => {
     );
   }
 
+  // Edge-level per-IP flood guard (L4) before auth/DB calls
+  const ipRate = consumeFixedWindowToken(
+    ipBuckets,
+    getClientIp(req),
+    IP_MINUTE_LIMIT,
+    WINDOW_MS,
+  );
+  if (!ipRate.allowed) {
+    return jsonErrorResponse(
+      429,
+      "RATE_LIMIT_MINUTE",
+      `Too many account deletion requests. Try again in ${ipRate.retryAfterSeconds} seconds.`,
+      corsHeaders,
+      {
+        retryAfterSeconds: ipRate.retryAfterSeconds,
+        scope: "minute",
+        limit: IP_MINUTE_LIMIT,
+        remaining: 0,
+      },
+      {
+        "Retry-After": String(ipRate.retryAfterSeconds),
+        "X-RateLimit-Remaining-Minute": "0",
+      },
+    );
+  }
+
   const authResult = await requireAuthenticatedUser(req);
   if (!authResult.ok) {
     return jsonErrorResponse(
@@ -31,6 +83,46 @@ Deno.serve(async (req: Request): Promise<Response> => {
   }
 
   const { user, adminClient } = authResult.ctx;
+
+  // Atomic per-user rate limit (L4) before admin deleteUser
+  const { data: rateData, error: rateError } = await adminClient.rpc(
+    "consume_delete_account_rate_limit",
+    {
+      p_user_id: user.id,
+      p_minute_limit: USER_MINUTE_LIMIT,
+    },
+  );
+
+  if (rateError || !rateData) {
+    console.error("delete-account rate limit RPC failure:", rateError?.message ?? "no data");
+    return jsonErrorResponse(
+      500,
+      "INTERNAL_ERROR",
+      "Something went wrong on our side. Please try again.",
+      corsHeaders,
+    );
+  }
+
+  const userRate = rateData as DeleteAccountRateLimitResult;
+  if (!userRate.allowed) {
+    const retryAfter = Math.max(1, Number(userRate.retry_after_seconds || 1));
+    return jsonErrorResponse(
+      429,
+      "RATE_LIMIT_MINUTE",
+      `Too many account deletion requests. Try again in ${retryAfter} seconds.`,
+      corsHeaders,
+      {
+        retryAfterSeconds: retryAfter,
+        scope: "minute",
+        limit: userRate.limit,
+        remaining: 0,
+      },
+      {
+        "Retry-After": String(retryAfter),
+        "X-RateLimit-Remaining-Minute": String(userRate.remaining_minute ?? 0),
+      },
+    );
+  }
 
   // Always delete ONLY the authenticated caller (ignore any supplied body userId).
   const { error } = await adminClient.auth.admin.deleteUser(user.id);

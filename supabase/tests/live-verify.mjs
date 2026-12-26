@@ -154,7 +154,20 @@ try {
   assert.equal(aProfile.email, userA.email);
   assert.equal(aProfile.display_name, "Alpha Renamed");
 
-  // 4b. Regenerate endpoint
+  // 4b. L6: Invalid/unknown chatId (404) must NOT burn a rate-limit slot
+  const beforeInvalidRem = Number(chatRes.headers.get("x-ratelimit-remaining-minute"));
+  const missingChatRes = await fetch(`${SUPABASE_URL}/functions/v1/chat`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${userA.token}`,
+      apikey: ANON_KEY,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ chatId: "00000000-0000-4000-8000-000000000999", message: "Missing chat" }),
+  });
+  assert.equal(missingChatRes.status, 404);
+
+  // 4c. Regenerate endpoint (verify only 1 slot was consumed after 404 above)
   const regenRes = await fetch(`${SUPABASE_URL}/functions/v1/chat`, {
     method: "POST",
     headers: {
@@ -165,6 +178,8 @@ try {
     body: JSON.stringify({ chatId, regenerate: true, thinkLonger: true }),
   });
   assert.equal(regenRes.status, 200);
+  const afterRegenRem = Number(regenRes.headers.get("x-ratelimit-remaining-minute"));
+  assert.equal(afterRegenRem, beforeInvalidRem - 1, "404 CHAT_NOT_FOUND must not consume rate limit");
   const regenEvents = await parseSse(regenRes);
   assert.ok(regenEvents.some((e) => e.event === "done" && e.data.status === "complete"));
 
