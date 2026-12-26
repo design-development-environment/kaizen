@@ -37,5 +37,5 @@ jobs:
       - name: Build web app
         run: npm run build
 
-      - name: Verify built web bundle has no disallowed key prefix
-        run: node -e "const fs=require('fs'),p=require('path');const b=['nv','api','-'].join('');let bad=[];const walk=d=>{for(const e of fs.readdirSync(d,{withFileTypes:true})){const f=p.join(d,e.name);if(e.isDirectory())walk(f);else if(fs.readFileSync(f,'utf8').includes(b))bad.push(f);}};walk('apps/web/dist');if(bad.length){console.error(bad);process.exit(1);}console.log('dist scan clean');"
+      - name: Verify built web bundle has no disallowed keys or server terms
+        run: npm run check:secrets -- --require-dist
