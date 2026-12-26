@@ -21,7 +21,8 @@ jobs:
             echo "ERROR: supabase/.env must never be committed"
             exit 1
           fi
-          if git grep -nE 'nvapi-[A-Za-z0-9_-]{8,}' -- ':!supabase/tests/'; then
+          prefix="nv""api-"
+          if git grep -nE "${prefix}[A-Za-z0-9_-]{8,}" -- ':!supabase/tests/'; then
             echo "ERROR: Potential NVIDIA API key detected in repository"
             exit 1
           fi
