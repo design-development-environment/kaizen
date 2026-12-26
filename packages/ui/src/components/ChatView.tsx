@@ -4,11 +4,14 @@ import {
   ArrowDown,
   Check,
   Copy,
+  FileText,
+  Image as ImageIcon,
   RefreshCw,
   Square,
   ThumbsDown,
   ThumbsUp,
 } from 'lucide-react';
+import { formatHumanByteSize, isImageAttachmentMime } from '../lib/attachments';
 import { friendlyErrorMessage } from '../lib/errors';
 import type { MessageFeedbackValue } from '../lib/localWorkspace';
 import { stripReasoningTags } from '../lib/sanitize';
@@ -139,6 +142,32 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         </time>
                       ) : null}
                     </div>
+                    {Array.isArray(msg.attachments) && msg.attachments.length > 0 ? (
+                      <div className="kz-msg-attachments" aria-label="Message attachments">
+                        {msg.attachments.map((att, attIdx) => (
+                          <Squircle
+                            key={`${msg.id}-att-${attIdx}-${att.name}`}
+                            cornerRadius={10}
+                            borderColor="var(--color-border)"
+                            className="kz-attachment-chip kz-msg-attachment-chip"
+                          >
+                            {isImageAttachmentMime(att.mimeType) ? (
+                              <ImageIcon size={13} aria-hidden="true" style={{ flexShrink: 0 }} />
+                            ) : (
+                              <FileText size={13} aria-hidden="true" style={{ flexShrink: 0 }} />
+                            )}
+                            <span className="kz-attachment-name" title={att.name}>
+                              {att.name}
+                            </span>
+                            {att.sizeBytes > 0 ? (
+                              <span className="kz-attachment-size">
+                                {formatHumanByteSize(att.sizeBytes)}
+                              </span>
+                            ) : null}
+                          </Squircle>
+                        ))}
+                      </div>
+                    ) : null}
                     <div className="kz-msg-user-text">{msg.content}</div>
                     <div className="kz-msg-actions">
                       <Squircle

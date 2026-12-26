@@ -1,4 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  MAX_ATTACHMENTS,
+  revokeAttachmentPreview,
+  toChatAttachmentInput,
+} from '../lib/attachments';
 import { getKaizenBackend } from '../lib/api';
 import { listenForDesktopDeepLinks } from '../lib/deepLink';
 import { getKaizenEnv, isTauriRuntime } from '../lib/env';
@@ -71,6 +76,7 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
 
   const [draft, setDraft] = useState('');
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
+  const [isUploadingAttachments, setIsUploadingAttachments] = useState(false);
   const [workspaceState, setWorkspaceState] = useState<LocalWorkspaceState>(
     () => emptyWorkspaceState(),
   );
@@ -86,6 +92,7 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
 
   const abortRef = useRef<AbortController | null>(null);
   const streamingMessageIdRef = useRef<string | null>(null);
+  const attachmentsRef = useRef<ComposerAttachment[]>([]);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const activeChatIdRef = useRef<string | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -97,6 +104,43 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
   useEffect(() => {
     streamingMessageIdRef.current = streamingMessageId;
   }, [streamingMessageId]);
+
+  useEffect(() => {
+    attachmentsRef.current = attachments;
+  }, [attachments]);
+
+  useEffect(() => {
+    return () => {
+      for (const att of attachmentsRef.current) {
+        revokeAttachmentPreview(att);
+      }
+    };
+  }, []);
+
+  const clearAttachments = useCallback(() => {
+    setAttachments((prev) => {
+      for (const att of prev) revokeAttachmentPreview(att);
+      return [];
+    });
+  }, []);
+
+  const addAttachment = useCallback((att: ComposerAttachment) => {
+    setAttachments((prev) => {
+      if (prev.length >= MAX_ATTACHMENTS) {
+        revokeAttachmentPreview(att);
+        return prev;
+      }
+      return [...prev, att];
+    });
+  }, []);
+
+  const removeAttachment = useCallback((id: string) => {
+    setAttachments((prev) => {
+      const target = prev.find((item) => item.id === id);
+      if (target) revokeAttachmentPreview(target);
+      return prev.filter((item) => item.id !== id);
+    });
+  }, []);
 
   const isStreamActive = Boolean(streamingMessageId) || pendingStream;
   const pinnedChatIds = useMemo(
@@ -220,7 +264,9 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
         controller?.abort();
         streamingMessageIdRef.current = null;
         setPendingStream(false);
+        setIsUploadingAttachments(false);
         setStreamingMessageId(null);
+        clearAttachments();
         setChats([]);
         setMessages([]);
         setActiveChatId(null);
@@ -233,7 +279,7 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
       active = false;
       unsub();
     };
-  }, [backend, loadChats]);
+  }, [backend, loadChats, clearAttachments]);
 
   // Desktop kaizen://auth/callback deep-link handling
   useEffect(() => {
@@ -293,6 +339,7 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
     streamingMessageIdRef.current = null;
     setStreamingMessageId(null);
     setPendingStream(false);
+    setIsUploadingAttachments(false);
     if (markStopped && targetId) {
       setMessages((prev) =>
         prev.map((m) =>
@@ -401,12 +448,12 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
     cancelActiveStream(false);
     setActiveChatId(null);
     setMessages([]);
-    setAttachments([]);
+    clearAttachments();
     setDraft(workspaceState.drafts['__new__'] ?? '');
     if (isNarrowViewport()) {
       setSidebarCollapsed(true);
     }
-  }, [cancelActiveStream, workspaceState.drafts]);
+  }, [cancelActiveStream, clearAttachments, workspaceState.drafts]);
 
   const handleToggleSidebar = useCallback(() => {
     setSidebarCollapsed((prev) => {
@@ -426,7 +473,7 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
       }
       cancelActiveStream(false);
       setActiveChatId(chatId);
-      setAttachments([]);
+      clearAttachments();
       setDraft(workspaceState.drafts[chatId] ?? '');
       setMessagesLoading(true);
       if (isNarrowViewport()) setSidebarCollapsed(true);
@@ -445,7 +492,7 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
         }
       }
     },
-    [backend, messages.length, cancelActiveStream, workspaceState.drafts],
+    [backend, messages.length, cancelActiveStream, clearAttachments, workspaceState.drafts],
   );
 
   // Global keyboard shortcuts
@@ -551,12 +598,21 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
   );
 
   const runStream = useCallback(
-    async (opts: { prompt?: string; regenerate?: boolean }) => {
+    async (opts: {
+      prompt?: string;
+      regenerate?: boolean;
+      attachments?: ComposerAttachment[];
+      draftKeyToClear?: string;
+    }) => {
       if (!session || abortRef.current || isStreamActive || isOffline || rateLimit) return;
 
+      const sendAttachments = opts.attachments ?? [];
       const controller = new AbortController();
       abortRef.current = controller;
       setPendingStream(true);
+      if (sendAttachments.length > 0) {
+        setIsUploadingAttachments(true);
+      }
 
       let currentAssistantId: string | undefined;
       let resolvedChatId = activeChatIdRef.current;
@@ -567,6 +623,7 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
           message: opts.prompt,
           thinkLonger,
           regenerate: opts.regenerate,
+          attachments: sendAttachments.length > 0 ? sendAttachments.map(toChatAttachmentInput) : undefined,
           signal: controller.signal,
           onMeta(meta) {
             if (abortRef.current !== controller || controller.signal.aborted) return;
@@ -574,10 +631,31 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
             currentAssistantId = meta.assistantMessageId;
             streamingMessageIdRef.current = meta.assistantMessageId;
             setPendingStream(false);
+            setIsUploadingAttachments(false);
             setActiveChatId(meta.chatId);
             setStreamingMessageId(meta.assistantMessageId);
 
+            if (!opts.regenerate && opts.draftKeyToClear !== undefined) {
+              setDraft('');
+              clearAttachments();
+              mutateWorkspace((prev) => {
+                const nextDrafts = { ...prev.drafts };
+                delete nextDrafts[opts.draftKeyToClear as string];
+                return { ...prev, drafts: nextDrafts };
+              });
+            }
+
             const nowIso = new Date().toISOString();
+            const msgAttachments =
+              meta.attachments ??
+              (sendAttachments.length > 0
+                ? sendAttachments.map((a) => ({
+                    name: a.name,
+                    mimeType: a.mimeType,
+                    sizeBytes: a.sizeBytes,
+                  }))
+                : undefined);
+
             setChats((prev) => {
               const exists = prev.some((c) => c.id === meta.chatId);
               if (exists) {
@@ -622,7 +700,10 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
                       chat_id: meta.chatId,
                       user_id: session.user.id,
                       role: 'user' as const,
-                      content: (opts.prompt ?? '').trim(),
+                      content:
+                        (opts.prompt ?? '').trim() ||
+                        (sendAttachments.length > 0 ? 'Please review the attached file(s).' : ''),
+                      attachments: msgAttachments,
                       think_longer: meta.thinkLonger,
                       status: 'complete' as const,
                       error_code: null,
@@ -671,6 +752,7 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
             abortRef.current = null;
             streamingMessageIdRef.current = null;
             setPendingStream(false);
+            setIsUploadingAttachments(false);
             setStreamingMessageId(null);
             setMessages((prev) =>
               prev.map((m) =>
@@ -683,6 +765,7 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
             abortRef.current = null;
             streamingMessageIdRef.current = null;
             setPendingStream(false);
+            setIsUploadingAttachments(false);
             setStreamingMessageId(null);
             if (controller.signal.aborted) return;
             applyChatApiError(err, currentAssistantId);
@@ -693,6 +776,7 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
           abortRef.current = null;
           streamingMessageIdRef.current = null;
           setPendingStream(false);
+          setIsUploadingAttachments(false);
           setStreamingMessageId(null);
           if (currentAssistantId) {
             const targetId = currentAssistantId;
@@ -712,7 +796,17 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
         }
       }
     },
-    [session, isStreamActive, isOffline, rateLimit, backend, thinkLonger, applyChatApiError],
+    [
+      session,
+      isStreamActive,
+      isOffline,
+      rateLimit,
+      backend,
+      thinkLonger,
+      applyChatApiError,
+      clearAttachments,
+      mutateWorkspace,
+    ],
   );
 
   const handleSend = useCallback(async () => {
@@ -720,26 +814,13 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
     const hasAttachments = attachments.length > 0;
     if ((!rawPrompt && !hasAttachments) || isStreamActive || isOffline || rateLimit) return;
 
-    const attachmentBlock = hasAttachments
-      ? attachments
-          .map((file) => `\n\n---\nAttached file: ${file.name}\n\`\`\`\n${file.content}\n\`\`\``)
-          .join('')
-      : '';
-    const baseText = rawPrompt || 'Please review the attached file(s).';
-    const prompt = `${baseText}${attachmentBlock}`.slice(0, 16000);
     const draftKey = activeChatIdRef.current ?? '__new__';
-
-    setDraft('');
-    setAttachments([]);
-    if (session?.user.id) {
-      mutateWorkspace((prev) => {
-        const nextDrafts = { ...prev.drafts };
-        delete nextDrafts[draftKey];
-        return { ...prev, drafts: nextDrafts };
-      });
-    }
-    await runStream({ prompt });
-  }, [draft, attachments, isStreamActive, isOffline, rateLimit, session?.user.id, mutateWorkspace, runStream]);
+    await runStream({
+      prompt: rawPrompt,
+      attachments: hasAttachments ? [...attachments] : undefined,
+      draftKeyToClear: draftKey,
+    });
+  }, [draft, attachments, isStreamActive, isOffline, rateLimit, runStream]);
 
   const handleSelectStarterPrompt = useCallback(
     async (prompt: string) => {
@@ -917,18 +998,17 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
       onSend={() => void handleSend()}
       onStop={handleStop}
       isStreaming={isStreamActive}
+      isUploading={isUploadingAttachments}
       isOffline={isOffline}
       thinkLonger={thinkLonger}
       onToggleThinkLonger={handleToggleThinkLonger}
       rateLimit={rateLimit}
       attachments={attachments}
-      onAddAttachment={(att) => setAttachments((prev) => [...prev, att])}
-      onRemoveAttachment={(id) =>
-        setAttachments((prev) => prev.filter((item) => item.id !== id))
-      }
+      onAddAttachment={addAttachment}
+      onRemoveAttachment={removeAttachment}
       onClearDraft={() => {
         handleDraftChange('');
-        setAttachments([]);
+        clearAttachments();
       }}
       autoFocus={showWelcome}
     />

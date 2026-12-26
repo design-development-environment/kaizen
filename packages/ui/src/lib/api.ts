@@ -2,14 +2,24 @@ import type { Session } from '@supabase/supabase-js';
 import type {
   AuthSessionState,
   ChatApiError,
+  ChatAttachmentInput,
   ChatMessage,
   ChatSummary,
   ErrorCode,
   KaizenBackend,
+  MessageAttachment,
   SendMessageInput,
   UserProfile,
   UserSettings,
 } from '../types';
+import {
+  CHAT_ATTACHMENTS_BUCKET,
+  MAX_ATTACHMENTS,
+  sanitizeAttachmentName,
+  sanitizeTextAttachmentContent,
+  shouldUploadAttachmentToStorage,
+  toSafeStorageFileName,
+} from './attachments';
 import { getKaizenEnv } from './env';
 import { friendlyErrorMessage, normalizeChatError } from './errors';
 import { isSafeOAuthUrl } from './deepLink';
@@ -215,14 +225,32 @@ function createSupabaseBackend(): KaizenBackend {
 
     async listMessages(chatId: string) {
       const client = getClient();
-      const { data, error } = await client
+      const withAttachments = await client
         .from('messages')
-        .select('id, chat_id, user_id, role, content, think_longer, status, error_code, created_at')
+        .select('id, chat_id, user_id, role, content, attachments, think_longer, status, error_code, created_at')
         .eq('chat_id', chatId)
         .order('created_at', { ascending: true });
-      if (error) throw normalizeChatError(error);
-      return ((data ?? []) as ChatMessage[]).map((m) => ({
+
+      let rows = withAttachments.data as ChatMessage[] | null;
+      if (withAttachments.error) {
+        const msg = String(withAttachments.error.message ?? '').toLowerCase();
+        const code = (withAttachments.error as { code?: string }).code;
+        if (code === '42703' || msg.includes('attachments')) {
+          const fallback = await client
+            .from('messages')
+            .select('id, chat_id, user_id, role, content, think_longer, status, error_code, created_at')
+            .eq('chat_id', chatId)
+            .order('created_at', { ascending: true });
+          if (fallback.error) throw normalizeChatError(fallback.error);
+          rows = fallback.data as ChatMessage[] | null;
+        } else {
+          throw normalizeChatError(withAttachments.error);
+        }
+      }
+
+      return (rows ?? []).map((m) => ({
         ...m,
+        attachments: Array.isArray(m.attachments) ? m.attachments : [],
         content: m.role === 'assistant' ? stripReasoningTags(m.content) : m.content,
       }));
     },
@@ -309,13 +337,124 @@ function createSupabaseBackend(): KaizenBackend {
     },
 
     async streamChat(input: SendMessageInput) {
-      const { chatId, message, thinkLonger, regenerate, signal, onMeta, onDelta, onTitle, onDone, onError } = input;
+      const {
+        chatId,
+        message,
+        thinkLonger,
+        regenerate,
+        attachments = [],
+        signal,
+        onMeta,
+        onDelta,
+        onTitle,
+        onDone,
+        onError,
+      } = input;
       const client = getClient();
       const { data: sessionRes } = await client.auth.getSession();
       const token = sessionRes.session?.access_token;
+      const userId = sessionRes.session?.user?.id;
 
-      if (!token) {
+      if (!token || !userId) {
         onError({ code: 'UNAUTHORIZED', message: friendlyErrorMessage('UNAUTHORIZED'), retryable: false });
+        return;
+      }
+
+      if (!regenerate && attachments.length > MAX_ATTACHMENTS) {
+        onError({
+          code: 'INVALID_REQUEST',
+          message: `You can attach up to ${MAX_ATTACHMENTS} files per message.`,
+          retryable: false,
+        });
+        return;
+      }
+
+      const uploadedPaths: string[] = [];
+      const cleanupUploaded = () => {
+        if (uploadedPaths.length === 0) return;
+        const toRemove = [...uploadedPaths];
+        uploadedPaths.length = 0;
+        void client.storage.from(CHAT_ATTACHMENTS_BUCKET).remove(toRemove).catch(() => {});
+      };
+
+      const apiAttachments: Array<Omit<ChatAttachmentInput, 'file'>> = [];
+      const resolvedMetaAttachments: MessageAttachment[] = [];
+
+      if (!regenerate && attachments.length > 0) {
+        for (const att of attachments) {
+          if (signal.aborted) {
+            cleanupUploaded();
+            return;
+          }
+          const safeName = sanitizeAttachmentName(att.name);
+          if (!safeName) {
+            cleanupUploaded();
+            onError({
+              code: 'INVALID_REQUEST',
+              message: 'Attachment filename cannot be empty.',
+              retryable: false,
+            });
+            return;
+          }
+
+          if (shouldUploadAttachmentToStorage(att) && att.file) {
+            const objectKey = `${userId}/${crypto.randomUUID?.() ?? String(Date.now())}-${toSafeStorageFileName(safeName)}`;
+            const { error: uploadErr } = await client.storage
+              .from(CHAT_ATTACHMENTS_BUCKET)
+              .upload(objectKey, att.file, {
+                contentType: att.mimeType,
+                upsert: false,
+              });
+            if (uploadErr) {
+              cleanupUploaded();
+              onError({
+                code: 'UPSTREAM_ERROR',
+                message: `Could not upload "${safeName}". Please try again.`,
+                retryable: true,
+              });
+              return;
+            }
+            uploadedPaths.push(objectKey);
+            const sizeBytes = att.sizeBytes ?? att.file.size;
+            apiAttachments.push({
+              name: safeName,
+              mimeType: att.mimeType,
+              storagePath: objectKey,
+              sizeBytes,
+            });
+            resolvedMetaAttachments.push({
+              name: safeName,
+              mimeType: att.mimeType,
+              sizeBytes,
+              storagePath: objectKey,
+            });
+          } else {
+            const cleanedContent =
+              att.content !== undefined ? sanitizeTextAttachmentContent(att.content) : undefined;
+            const sizeBytes =
+              att.sizeBytes ??
+              (cleanedContent !== undefined ? new TextEncoder().encode(cleanedContent).byteLength : 0);
+            apiAttachments.push({
+              name: safeName,
+              mimeType: att.mimeType,
+              ...(att.storagePath ? { storagePath: att.storagePath } : {}),
+              ...(att.dataBase64 ? { dataBase64: att.dataBase64 } : {}),
+              ...(att.dataUrl ? { dataUrl: att.dataUrl } : {}),
+              ...(cleanedContent !== undefined ? { content: cleanedContent } : {}),
+              ...(sizeBytes > 0 ? { sizeBytes } : {}),
+            });
+            resolvedMetaAttachments.push({
+              name: safeName,
+              mimeType: att.mimeType,
+              sizeBytes,
+              ...(att.storagePath ? { storagePath: att.storagePath } : {}),
+            });
+          }
+        }
+      }
+
+      if (signal.aborted) {
+        cleanupUploaded();
         return;
       }
 
@@ -335,10 +474,12 @@ function createSupabaseBackend(): KaizenBackend {
             thinkLonger,
             regenerate: Boolean(regenerate),
             clientRequestId: crypto.randomUUID?.() ?? String(Date.now()),
+            ...(apiAttachments.length > 0 ? { attachments: apiAttachments } : {}),
           }),
           signal,
         });
       } catch (err) {
+        cleanupUploaded();
         if (isAbortError(err, signal)) {
           return;
         }
@@ -347,6 +488,7 @@ function createSupabaseBackend(): KaizenBackend {
       }
 
       if (!res.ok) {
+        cleanupUploaded();
         let payload: { error?: Partial<ChatApiError> } = {};
         try {
           payload = (await res.json()) as { error?: Partial<ChatApiError> };
@@ -370,7 +512,12 @@ function createSupabaseBackend(): KaizenBackend {
       await consumeChatSseStream(res, {
         chatId,
         signal,
-        onMeta,
+        onMeta: (meta) =>
+          onMeta(
+            resolvedMetaAttachments.length > 0 && !meta.attachments
+              ? { ...meta, attachments: resolvedMetaAttachments }
+              : meta,
+          ),
         onDelta,
         onTitle,
         onDone,
