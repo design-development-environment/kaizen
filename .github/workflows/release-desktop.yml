@@ -71,13 +71,30 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist-installer
-          shopt -s globstar nullglob
-          files=(apps/desktop/src-tauri/target/release/bundle/**/*.${{ matrix.ext }})
-          if [ ${#files[@]} -eq 0 ]; then
-            echo "ERROR: No .${{ matrix.ext }} installer produced."
-            exit 1
-          fi
-          cp "${files[@]}" dist-installer/
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+            const ext = "." + "${{ matrix.ext }}";
+            const out = [];
+            const walk = (d) => {
+              if (!fs.existsSync(d)) return;
+              for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+                const p = path.join(d, e.name);
+                if (e.isDirectory()) walk(p);
+                else if (e.name.endsWith(ext)) out.push(p);
+              }
+            };
+            walk("apps/desktop/src-tauri/target");
+            if (out.length === 0) {
+              console.error("ERROR: No " + ext + " installer produced.");
+              process.exit(1);
+            }
+            for (const f of out) {
+              const dest = path.join("dist-installer", path.basename(f));
+              fs.copyFileSync(f, dest);
+              console.log("Collected:", dest);
+            }
+          '
           ls -lh dist-installer/
 
       - name: Upload installer artifact
