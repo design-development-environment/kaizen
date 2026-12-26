@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+jobs:
+  web-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Secret prefix scan
+        run: npm run check:secrets
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Unit & component tests
+        run: npm test
+
+      - name: Build web app
+        run: npm run build
+
+      - name: Verify built web bundle has no disallowed key prefix
+        run: node -e "const fs=require('fs'),p=require('path');const b=['nv','api','-'].join('');let bad=[];const walk=d=>{for(const e of fs.readdirSync(d,{withFileTypes:true})){const f=p.join(d,e.name);if(e.isDirectory())walk(f);else if(fs.readFileSync(f,'utf8').includes(b))bad.push(f);}};walk('apps/web/dist');if(bad.length){console.error(bad);process.exit(1);}console.log('dist scan clean');"

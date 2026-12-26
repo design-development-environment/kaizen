@@ -1,0 +1,34 @@
+# Dependencies
+node_modules/
+.pnp/
+.pnp.js
+
+# Builds
+dist/
+dist-ssr/
+*.local
+apps/desktop/src-tauri/target/
+apps/desktop/src-tauri/gen/
+
+# Secrets & environment files (MANDATORY: supabase/.env ignored before M4 One Stop)
+.env
+.env.*
+!.env.example
+supabase/.env
+supabase/.env.*
+
+# Logs & caches
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+*.log
+.eslintcache
+.vite/
+coverage/
+
+# OS / Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

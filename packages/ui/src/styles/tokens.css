@@ -1,0 +1,114 @@
+/* Kaizen v0.1 — macOS 15 Sequoia flat design tokens.
+ * No Liquid Glass, no gradients, no glassy blur. */
+
+:root {
+  color-scheme: light;
+
+  /* Core palette (Light) */
+  --color-bg: #FFFFFF;
+  --color-sidebar: #F5F5F7;
+  --color-surface: #F5F5F7;
+  --color-surface-hover: #EBEBEF;
+  --color-surface-active: #E2E2E7;
+  --color-surface-elevated: #FFFFFF;
+  --color-code-bg: #F5F5F7;
+  --color-code-header: #EBEBEF;
+  --color-text: #1D1D1F;
+  --color-text-secondary: #6E6E73;
+  --color-border: rgba(0, 0, 0, 0.10);
+  --color-border-strong: rgba(0, 0, 0, 0.18);
+  --color-accent: #007AFF;
+  --color-accent-hover: #0066D6;
+  --color-accent-text: #FFFFFF;
+  --color-accent-soft: rgba(0, 122, 255, 0.10);
+  --color-danger: #D70015;
+  --color-danger-fill: #FF3B30;
+  --color-danger-soft: rgba(255, 59, 48, 0.10);
+  --color-warning: #9A4400;
+  --color-warning-soft: rgba(255, 149, 0, 0.12);
+  --color-success: #1D7A36;
+  --color-overlay: rgba(0, 0, 0, 0.32);
+
+  /* Typography */
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, "Segoe UI", sans-serif;
+  --font-mono: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Spacing grid (4 / 8 px rhythm) */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+
+  /* Layout dimensions */
+  --sidebar-width: 260px;
+  --topbar-height: 52px;
+  --reading-max-width: 740px;
+
+  /* Continuous corner radii (passed to <Squircle />) */
+  --radius-sm: 8;
+  --radius-md: 12;
+  --radius-lg: 16;
+  --radius-xl: 20;
+
+  /* Elevation — subtle flat hairline shadow only on popovers/dialogs */
+  --shadow-popover: 0 4px 16px rgba(0, 0, 0, 0.08);
+  --shadow-dialog: 0 12px 32px rgba(0, 0, 0, 0.14);
+
+  /* Motion (150–200 ms quiet ease-out) */
+  --duration-fast: 150ms;
+  --duration-normal: 180ms;
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --color-bg: #1E1E1E;
+  --color-sidebar: #262626;
+  --color-surface: #2C2C2E;
+  --color-surface-hover: #363638;
+  --color-surface-active: #3F3F42;
+  --color-surface-elevated: #2C2C2E;
+  --color-code-bg: #161618;
+  --color-code-header: #262628;
+  --color-text: #F5F5F7;
+  --color-text-secondary: #A1A1A6;
+  --color-border: rgba(255, 255, 255, 0.12);
+  --color-border-strong: rgba(255, 255, 255, 0.22);
+  --color-accent: #0A84FF;
+  --color-accent-hover: #2E95FF;
+  --color-accent-text: #FFFFFF;
+  --color-accent-soft: rgba(10, 132, 255, 0.18);
+  --color-danger: #FF6961;
+  --color-danger-fill: #FF453A;
+  --color-danger-soft: rgba(255, 69, 58, 0.16);
+  --color-warning: #FFB340;
+  --color-warning-soft: rgba(255, 159, 10, 0.16);
+  --color-success: #4AD968;
+  --color-overlay: rgba(0, 0, 0, 0.56);
+
+  --shadow-popover: 0 6px 20px rgba(0, 0, 0, 0.42);
+  --shadow-dialog: 0 16px 40px rgba(0, 0, 0, 0.55);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root,
+  [data-theme="dark"] {
+    --duration-fast: 0ms;
+    --duration-normal: 0ms;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}
