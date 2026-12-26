@@ -63,6 +63,7 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
   const [draft, setDraft] = useState('');
   const [thinkLonger, setThinkLonger] = useState(false);
   const [streamingMessageId, setStreamingMessageId] = useState<string | null>(null);
+  const [pendingStream, setPendingStream] = useState(false);
   const [rateLimit, setRateLimit] = useState<RateLimitState | null>(null);
   const [isOffline, setIsOffline] = useState<boolean>(
     typeof navigator !== 'undefined' ? !navigator.onLine : false,
@@ -70,6 +71,7 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
   const [toast, setToast] = useState<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
+  const streamingMessageIdRef = useRef<string | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const activeChatIdRef = useRef<string | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -77,6 +79,12 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
   useEffect(() => {
     activeChatIdRef.current = activeChatId;
   }, [activeChatId]);
+
+  useEffect(() => {
+    streamingMessageIdRef.current = streamingMessageId;
+  }, [streamingMessageId]);
+
+  const isStreamActive = Boolean(streamingMessageId) || pendingStream;
 
   const showToast = useCallback((msg: string) => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -162,7 +170,11 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
         setThinkLonger(next.settings.think_longer_default);
         void loadChats();
       } else {
-        abortRef.current?.abort();
+        const controller = abortRef.current;
+        abortRef.current = null;
+        controller?.abort();
+        streamingMessageIdRef.current = null;
+        setPendingStream(false);
         setStreamingMessageId(null);
         setChats([]);
         setMessages([]);
@@ -228,20 +240,38 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
     return () => clearTimeout(timer);
   }, [searchQuery, backend, session]);
 
-  const handleStop = useCallback(() => {
-    abortRef.current?.abort();
+  const cancelActiveStream = useCallback((markStopped: boolean) => {
+    const controller = abortRef.current;
+    abortRef.current = null;
+    if (controller) controller.abort();
+    const targetId = streamingMessageIdRef.current;
+    streamingMessageIdRef.current = null;
+    setStreamingMessageId(null);
+    setPendingStream(false);
+    if (markStopped && targetId) {
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === targetId && m.status === 'streaming'
+            ? { ...m, status: 'stopped' }
+            : m,
+        ),
+      );
+    }
   }, []);
 
+  const handleStop = useCallback(() => {
+    cancelActiveStream(true);
+  }, [cancelActiveStream]);
+
   const handleNewChat = useCallback(() => {
-    abortRef.current?.abort();
-    setStreamingMessageId(null);
+    cancelActiveStream(false);
     setActiveChatId(null);
     setMessages([]);
     setDraft('');
     if (isNarrowViewport()) {
       setSidebarCollapsed(true);
     }
-  }, []);
+  }, [cancelActiveStream]);
 
   const handleToggleSidebar = useCallback(() => {
     setSidebarCollapsed((prev) => {
@@ -259,8 +289,7 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
         if (isNarrowViewport()) setSidebarCollapsed(true);
         return;
       }
-      abortRef.current?.abort();
-      setStreamingMessageId(null);
+      cancelActiveStream(false);
       setActiveChatId(chatId);
       setMessagesLoading(true);
       if (isNarrowViewport()) setSidebarCollapsed(true);
@@ -279,7 +308,7 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
         }
       }
     },
-    [backend, messages.length],
+    [backend, messages.length, cancelActiveStream],
   );
 
   // Global keyboard shortcuts
@@ -303,7 +332,7 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
       } else if (mod && e.key === ',') {
         e.preventDefault();
         setSettingsOpen(true);
-      } else if (e.key === 'Escape' && streamingMessageId && !settingsOpen && !pendingDeleteChat) {
+      } else if (e.key === 'Escape' && isStreamActive && !settingsOpen && !pendingDeleteChat) {
         const activeTag = document.activeElement?.tagName;
         if (activeTag !== 'TEXTAREA' && activeTag !== 'INPUT') {
           e.preventDefault();
@@ -318,7 +347,7 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
     handleNewChat,
     handleToggleSidebar,
     handleStop,
-    streamingMessageId,
+    isStreamActive,
     settingsOpen,
     pendingDeleteChat,
   ]);
@@ -386,137 +415,175 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
 
   const runStream = useCallback(
     async (opts: { prompt?: string; regenerate?: boolean }) => {
-      if (!session || streamingMessageId || isOffline || rateLimit) return;
+      if (!session || abortRef.current || isStreamActive || isOffline || rateLimit) return;
 
       const controller = new AbortController();
       abortRef.current = controller;
+      setPendingStream(true);
 
       let currentAssistantId: string | undefined;
       let resolvedChatId = activeChatIdRef.current;
 
-      await backend.streamChat({
-        chatId: resolvedChatId,
-        message: opts.prompt,
-        thinkLonger,
-        regenerate: opts.regenerate,
-        signal: controller.signal,
-        onMeta(meta) {
-          resolvedChatId = meta.chatId;
-          currentAssistantId = meta.assistantMessageId;
-          setActiveChatId(meta.chatId);
-          setStreamingMessageId(meta.assistantMessageId);
+      try {
+        await backend.streamChat({
+          chatId: resolvedChatId,
+          message: opts.prompt,
+          thinkLonger,
+          regenerate: opts.regenerate,
+          signal: controller.signal,
+          onMeta(meta) {
+            if (abortRef.current !== controller || controller.signal.aborted) return;
+            resolvedChatId = meta.chatId;
+            currentAssistantId = meta.assistantMessageId;
+            streamingMessageIdRef.current = meta.assistantMessageId;
+            setPendingStream(false);
+            setActiveChatId(meta.chatId);
+            setStreamingMessageId(meta.assistantMessageId);
 
-          const nowIso = new Date().toISOString();
-          setChats((prev) => {
-            const exists = prev.some((c) => c.id === meta.chatId);
-            if (exists) {
-              return prev
-                .map((c) =>
-                  c.id === meta.chatId ? { ...c, updated_at: nowIso } : c,
-                )
-                .sort(
-                  (a, b) =>
-                    new Date(b.updated_at).getTime() -
-                    new Date(a.updated_at).getTime(),
-                );
-            }
-            return [
-              {
-                id: meta.chatId,
-                title: 'New chat',
-                title_is_auto: true,
-                created_at: nowIso,
-                updated_at: nowIso,
-              },
-              ...prev,
-            ];
-          });
+            const nowIso = new Date().toISOString();
+            setChats((prev) => {
+              const exists = prev.some((c) => c.id === meta.chatId);
+              if (exists) {
+                return prev
+                  .map((c) =>
+                    c.id === meta.chatId ? { ...c, updated_at: nowIso } : c,
+                  )
+                  .sort(
+                    (a, b) =>
+                      new Date(b.updated_at).getTime() -
+                      new Date(a.updated_at).getTime(),
+                  );
+              }
+              return [
+                {
+                  id: meta.chatId,
+                  title: 'New chat',
+                  title_is_auto: true,
+                  created_at: nowIso,
+                  updated_at: nowIso,
+                },
+                ...prev,
+              ];
+            });
 
-          setMessages((prev) => {
-            const next = opts.regenerate
-              ? (() => {
-                  let lastUserIdx = -1;
-                  for (let i = prev.length - 1; i >= 0; i -= 1) {
-                    if (prev[i].role === 'user') {
-                      lastUserIdx = i;
-                      break;
+            setMessages((prev) => {
+              const next = opts.regenerate
+                ? (() => {
+                    let lastUserIdx = -1;
+                    for (let i = prev.length - 1; i >= 0; i -= 1) {
+                      if (prev[i].role === 'user') {
+                        lastUserIdx = i;
+                        break;
+                      }
                     }
-                  }
-                  return lastUserIdx >= 0 ? prev.slice(0, lastUserIdx + 1) : prev;
-                })()
-              : [
-                  ...prev,
-                  {
-                    id: meta.userMessageId,
-                    chat_id: meta.chatId,
-                    user_id: session.user.id,
-                    role: 'user' as const,
-                    content: (opts.prompt ?? '').trim(),
-                    think_longer: meta.thinkLonger,
-                    status: 'complete' as const,
-                    error_code: null,
-                    created_at: nowIso,
-                  },
-                ];
+                    return lastUserIdx >= 0 ? prev.slice(0, lastUserIdx + 1) : prev;
+                  })()
+                : [
+                    ...prev,
+                    {
+                      id: meta.userMessageId,
+                      chat_id: meta.chatId,
+                      user_id: session.user.id,
+                      role: 'user' as const,
+                      content: (opts.prompt ?? '').trim(),
+                      think_longer: meta.thinkLonger,
+                      status: 'complete' as const,
+                      error_code: null,
+                      created_at: nowIso,
+                    },
+                  ];
 
-            return [
-              ...next,
-              {
-                id: meta.assistantMessageId,
-                chat_id: meta.chatId,
-                user_id: session.user.id,
-                role: 'assistant' as const,
-                content: '',
-                think_longer: meta.thinkLonger,
-                status: 'streaming' as const,
-                error_code: null,
-                created_at: nowIso,
-              },
-            ];
-          });
-        },
-        onDelta(text) {
-          const safeChunk = stripReasoningTags(text);
-          if (!safeChunk || !currentAssistantId) return;
-          const targetId = currentAssistantId;
-          setMessages((prev) =>
-            prev.map((m) =>
-              m.id === targetId ? { ...m, content: m.content + safeChunk } : m,
-            ),
-          );
-        },
-        onTitle({ chatId, title }) {
-          setChats((prev) =>
-            prev.map((c) =>
-              c.id === chatId && c.title_is_auto ? { ...c, title } : c,
-            ),
-          );
-        },
-        onDone({ assistantMessageId, status }) {
-          setMessages((prev) =>
-            prev.map((m) =>
-              m.id === assistantMessageId ? { ...m, status } : m,
-            ),
-          );
-          setStreamingMessageId(null);
+              return [
+                ...next,
+                {
+                  id: meta.assistantMessageId,
+                  chat_id: meta.chatId,
+                  user_id: session.user.id,
+                  role: 'assistant' as const,
+                  content: '',
+                  think_longer: meta.thinkLonger,
+                  status: 'streaming' as const,
+                  error_code: null,
+                  created_at: nowIso,
+                },
+              ];
+            });
+          },
+          onDelta(text) {
+            if (abortRef.current !== controller || controller.signal.aborted) return;
+            const safeChunk = stripReasoningTags(text);
+            if (!safeChunk || !currentAssistantId) return;
+            const targetId = currentAssistantId;
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === targetId ? { ...m, content: m.content + safeChunk } : m,
+              ),
+            );
+          },
+          onTitle({ chatId, title }) {
+            if (abortRef.current !== controller || controller.signal.aborted) return;
+            setChats((prev) =>
+              prev.map((c) =>
+                c.id === chatId && c.title_is_auto ? { ...c, title } : c,
+              ),
+            );
+          },
+          onDone({ assistantMessageId, status }) {
+            if (abortRef.current !== controller) return;
+            const finalStatus = controller.signal.aborted ? 'stopped' : status;
+            abortRef.current = null;
+            streamingMessageIdRef.current = null;
+            setPendingStream(false);
+            setStreamingMessageId(null);
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantMessageId ? { ...m, status: finalStatus } : m,
+              ),
+            );
+          },
+          onError(err) {
+            if (abortRef.current !== controller) return;
+            abortRef.current = null;
+            streamingMessageIdRef.current = null;
+            setPendingStream(false);
+            setStreamingMessageId(null);
+            if (controller.signal.aborted) return;
+            applyChatApiError(err, currentAssistantId);
+          },
+        });
+      } finally {
+        if (abortRef.current === controller) {
           abortRef.current = null;
-        },
-        onError(err) {
-          applyChatApiError(err, currentAssistantId);
+          streamingMessageIdRef.current = null;
+          setPendingStream(false);
           setStreamingMessageId(null);
-          abortRef.current = null;
-        },
-      });
+          if (currentAssistantId) {
+            const targetId = currentAssistantId;
+            const fallbackStatus = controller.signal.aborted ? 'stopped' : 'error';
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === targetId && m.status === 'streaming'
+                  ? {
+                      ...m,
+                      status: fallbackStatus,
+                      error_code: fallbackStatus === 'error' ? 'UPSTREAM_ERROR' : null,
+                    }
+                  : m,
+              ),
+            );
+          }
+        }
+      }
     },
-    [session, streamingMessageId, isOffline, rateLimit, backend, thinkLonger, applyChatApiError],
+    [session, isStreamActive, isOffline, rateLimit, backend, thinkLonger, applyChatApiError],
   );
 
   const handleSend = useCallback(async () => {
     const prompt = draft.trim();
-    if (!prompt || streamingMessageId || isOffline || rateLimit) return;
+    if (!prompt || isStreamActive || isOffline || rateLimit) return;
     setDraft('');
     await runStream({ prompt });
-  }, [draft, streamingMessageId, isOffline, rateLimit, runStream]);
+  }, [draft, isStreamActive, isOffline, rateLimit, runStream]);
 
   const handleSelectStarterPrompt = useCallback(
     async (prompt: string) => {
@@ -527,9 +594,9 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
   );
 
   const handleRegenerate = useCallback(async () => {
-    if (!activeChatIdRef.current || streamingMessageId || isOffline || rateLimit) return;
+    if (!activeChatIdRef.current || isStreamActive || isOffline || rateLimit) return;
     await runStream({ regenerate: true });
-  }, [streamingMessageId, isOffline, rateLimit, runStream]);
+  }, [isStreamActive, isOffline, rateLimit, runStream]);
 
   const handleCopyMessage = useCallback(
     (text: string) => {
@@ -574,8 +641,7 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
       await backend.deleteChat(id);
       setChats((prev) => prev.filter((c) => c.id !== id));
       if (activeChatIdRef.current === id) {
-        abortRef.current?.abort();
-        setStreamingMessageId(null);
+        cancelActiveStream(false);
         setActiveChatId(null);
         setMessages([]);
       }
@@ -585,7 +651,7 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
     } finally {
       setDeletingChat(false);
     }
-  }, [pendingDeleteChat, backend, showToast]);
+  }, [pendingDeleteChat, backend, showToast, cancelActiveStream]);
 
   const handleSignIn = async (params: { email: string; password: string }) => {
     setAuthLoading(true);
@@ -694,7 +760,7 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
       onChange={setDraft}
       onSend={() => void handleSend()}
       onStop={handleStop}
-      isStreaming={Boolean(streamingMessageId)}
+      isStreaming={isStreamActive}
       isOffline={isOffline}
       thinkLonger={thinkLonger}
       onToggleThinkLonger={handleToggleThinkLonger}
@@ -743,7 +809,7 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
           <WelcomeScreen
             displayName={session.user.display_name}
             isOffline={isOffline}
-            disabled={Boolean(rateLimit) || Boolean(streamingMessageId)}
+            disabled={Boolean(rateLimit) || isStreamActive}
             onSelectPrompt={(p) => void handleSelectStarterPrompt(p)}
             composer={composerElement}
           />
@@ -752,6 +818,7 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
             <ChatView
               messages={messages}
               streamingMessageId={streamingMessageId}
+              isPendingStream={pendingStream}
               isOffline={isOffline}
               onStop={handleStop}
               onRegenerate={() => void handleRegenerate()}
@@ -786,8 +853,7 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
         }}
         onDeleteAllChats={async () => {
           await backend.deleteAllChats();
-          abortRef.current?.abort();
-          setStreamingMessageId(null);
+          cancelActiveStream(false);
           setChats([]);
           setMessages([]);
           setActiveChatId(null);

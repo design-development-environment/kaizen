@@ -49,4 +49,74 @@ describe('KaizenApp', () => {
     await user.click(screen.getByRole('button', { name: /^dark$/i }));
     expect(document.documentElement.dataset.theme).toBe('dark');
   });
+
+  it('stops mid-stream, shows Stopped + Regenerate, and regenerates cleanly', async () => {
+    const user = userEvent.setup();
+    const baseBackend = createMockBackend({ chunkDelayMs: 40 });
+    let regenCalled = false;
+
+    // Simulate a backend whose streamChat resolves quietly on abort without calling onDone
+    const backend = {
+      ...baseBackend,
+      async streamChat(input: Parameters<typeof baseBackend.streamChat>[0]) {
+        if (input.regenerate) {
+          regenCalled = true;
+          input.onMeta({
+            chatId: input.chatId ?? 'chat-1',
+            userMessageId: 'u-1',
+            assistantMessageId: 'a-2',
+            thinkLonger: input.thinkLonger,
+            mock: false,
+          });
+          input.onDelta('Fresh regenerated reply from Hoshi.');
+          input.onDone({
+            chatId: input.chatId ?? 'chat-1',
+            assistantMessageId: 'a-2',
+            status: 'complete',
+          });
+          return;
+        }
+        await baseBackend.streamChat({
+          ...input,
+          onDone(done) {
+            if (done.status === 'stopped') return;
+            input.onDone(done);
+          },
+        });
+      },
+    };
+
+    render(<KaizenApp backend={backend} />);
+
+    await user.click(await screen.findByRole('tab', { name: /sign up/i }));
+    await user.type(screen.getByLabelText(/name/i), 'Probe');
+    await user.type(screen.getByLabelText(/email/i), 'probe-stop@example.com');
+    await user.type(screen.getByLabelText(/password/i), 'password123');
+    await user.click(screen.getByRole('button', { name: /create account/i }));
+
+    expect(
+      await screen.findByRole('heading', { name: /welcome, probe/i }),
+    ).toBeInTheDocument();
+
+    const composer = screen.getByLabelText(/message hoshi/i);
+    await user.type(composer, 'Write a TypeScript debounce function{Enter}');
+
+    // Wait for streaming assistant message's Stop button (after meta arrives), then stop mid-stream
+    const stopBtn = await screen.findByRole('button', { name: /^Stop$/ });
+    await user.click(stopBtn);
+
+    // Stopped label and Regenerate button must appear immediately
+    expect(await screen.findByText(/^Stopped$/)).toBeInTheDocument();
+    const regenBtn = await screen.findByRole('button', { name: /^Regenerate$/ });
+    expect(regenBtn).toBeEnabled();
+
+    // Click Regenerate and confirm fresh reply replaces the stopped one
+    await user.click(regenBtn);
+    expect(
+      await screen.findByText(/Fresh regenerated reply from Hoshi\./i),
+    ).toBeInTheDocument();
+    expect(regenCalled).toBe(true);
+    expect(screen.queryByText(/^Stopped$/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Regenerate$/ })).toBeEnabled();
+  });
 });
