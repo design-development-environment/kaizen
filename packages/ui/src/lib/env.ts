@@ -6,9 +6,8 @@ export interface KaizenEnv {
   oauthRedirectUrl: string;
 }
 
-function readViteVar(key: string): string {
-  const meta = import.meta as unknown as { env?: Record<string, string | undefined> };
-  return (meta.env?.[key] ?? '').trim();
+function readStaticEnv(value: string | undefined): string {
+  return (value ?? '').trim();
 }
 
 export function isTauriRuntime(): boolean {
@@ -18,9 +17,11 @@ export function isTauriRuntime(): boolean {
 }
 
 export function getKaizenEnv(): KaizenEnv {
-  const supabaseUrl = readViteVar('VITE_SUPABASE_URL');
-  const supabaseAnonKey = readViteVar('VITE_SUPABASE_ANON_KEY');
-  const useMockFlag = readViteVar('VITE_USE_MOCK_CHAT').toLowerCase() === 'true';
+  // Access import.meta.env.VITE_* statically so Vite replaces them at build time.
+  const supabaseUrl = readStaticEnv(import.meta.env.VITE_SUPABASE_URL);
+  const supabaseAnonKey = readStaticEnv(import.meta.env.VITE_SUPABASE_ANON_KEY);
+  const useMockFlag =
+    readStaticEnv(import.meta.env.VITE_USE_MOCK_CHAT).toLowerCase() === 'true';
   const isDesktop = isTauriRuntime();
   const origin =
     typeof window !== 'undefined' && window.location?.origin
