@@ -952,3 +952,82 @@ export function splitTextIntoStreamChunks(text: string, chunkSize = 18): string[
   }
   return chunks;
 }
+
+export const MAX_SEARCH_QUERY_CHARS = 200;
+export const DEFAULT_SEARCH_LIMIT = 30;
+export const MAX_SEARCH_LIMIT = 50;
+export const DEFAULT_SIGNED_URL_TTL_SECONDS = 300;
+export const MIN_SIGNED_URL_TTL_SECONDS = 30;
+export const MAX_SIGNED_URL_TTL_SECONDS = 900;
+
+const SHARE_TOKEN_RE = /^[A-Za-z0-9_-]{16,128}$/;
+
+export function parseSearchRequestParams(
+  rawQuery: unknown,
+  rawIncludeArchived?: unknown,
+  rawLimit?: unknown,
+): { ok: true; query: string; includeArchived: boolean; limit: number } | { ok: false; reason: string } {
+  if (rawQuery !== undefined && rawQuery !== null && typeof rawQuery !== "string") {
+    return { ok: false, reason: "Search query must be a string." };
+  }
+  const query = typeof rawQuery === "string"
+    ? rawQuery.replace(/\u0000/g, "").replace(/[\r\n\t]+/g, " ").trim()
+    : "";
+  if (query.length > MAX_SEARCH_QUERY_CHARS) {
+    return { ok: false, reason: `Search query cannot exceed ${MAX_SEARCH_QUERY_CHARS} characters.` };
+  }
+
+  let includeArchived = false;
+  if (typeof rawIncludeArchived === "boolean") {
+    includeArchived = rawIncludeArchived;
+  } else if (typeof rawIncludeArchived === "string") {
+    includeArchived = rawIncludeArchived.trim().toLowerCase() === "true";
+  }
+
+  let limit = DEFAULT_SEARCH_LIMIT;
+  if (rawLimit !== undefined && rawLimit !== null && rawLimit !== "") {
+    const parsed = typeof rawLimit === "number" ? rawLimit : Number(rawLimit);
+    if (!Number.isFinite(parsed) || parsed < 1) {
+      return { ok: false, reason: "Limit must be a positive integer." };
+    }
+    limit = Math.min(Math.floor(parsed), MAX_SEARCH_LIMIT);
+  }
+
+  return { ok: true, query, includeArchived, limit };
+}
+
+export function isValidShareToken(value: unknown): value is string {
+  return typeof value === "string" && SHARE_TOKEN_RE.test(value.trim());
+}
+
+export function generateShareToken(): string {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  return encodeBase64(bytes)
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/g, "");
+}
+
+export function parseSignedUrlTtl(raw: unknown): number {
+  if (raw === undefined || raw === null || raw === "") {
+    return DEFAULT_SIGNED_URL_TTL_SECONDS;
+  }
+  const num = typeof raw === "number" ? raw : Number(raw);
+  if (!Number.isFinite(num)) {
+    return DEFAULT_SIGNED_URL_TTL_SECONDS;
+  }
+  return Math.max(
+    MIN_SIGNED_URL_TTL_SECONDS,
+    Math.min(Math.floor(num), MAX_SIGNED_URL_TTL_SECONDS),
+  );
+}
+
+export function buildUserAttachmentStoragePath(
+  userId: string,
+  fileName: string,
+  randomId?: string,
+): string {
+  const id = randomId ?? crypto.randomUUID();
+  return `${userId}/${id}-${toSafeStorageFileName(fileName)}`;
+}

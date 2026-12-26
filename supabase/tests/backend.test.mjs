@@ -11,11 +11,14 @@ import {
   buildMockReplyMarkdown,
   buildNvidiaChatPayload,
   buildNvidiaTitlePayload,
+  buildUserAttachmentStoragePath,
   consumeFixedWindowToken,
   escapeXmlDelimiters,
   extractPdfText,
   fallbackChatTitle,
   formatValidatedAttachments,
+  generateShareToken,
+  isValidShareToken,
   isValidUserStoragePath,
   isValidUuid,
   MAX_ATTACHMENT_BYTES,
@@ -23,6 +26,8 @@ import {
   MAX_ATTACHMENTS,
   NVIDIA_CANONICAL_MODEL,
   parseAndValidateAttachments,
+  parseSearchRequestParams,
+  parseSignedUrlTtl,
   sanitizeAttachmentName,
   selectContextMessages,
   ThinkTagStripper,
@@ -318,4 +323,58 @@ test("fallbackChatTitle and mock reply are deterministic and bounded", () => {
 
   assert.equal(isValidUuid("550e8400-e29b-41d4-a716-446655440000"), true);
   assert.equal(isValidUuid("not-a-uuid"), false);
+});
+
+test("Wave A helpers validate search params, share tokens, signed URL TTLs, and file paths", () => {
+  const emptySearch = parseSearchRequestParams("   ");
+  assert.deepEqual(emptySearch, { ok: true, query: "", includeArchived: false, limit: 30 });
+
+  const clampedSearch = parseSearchRequestParams("  quarterly\nreport  ", "true", 999);
+  assert.deepEqual(clampedSearch, {
+    ok: true,
+    query: "quarterly report",
+    includeArchived: true,
+    limit: 50,
+  });
+
+  assert.equal(parseSearchRequestParams("x".repeat(201)).ok, false);
+  assert.equal(parseSearchRequestParams(123).ok, false);
+  assert.equal(parseSearchRequestParams("ok", false, 0).ok, false);
+
+  const tok = generateShareToken();
+  assert.equal(isValidShareToken(tok), true);
+  assert.equal(tok.length >= 40, true);
+  assert.equal(isValidShareToken("short"), false);
+  assert.equal(isValidShareToken("invalid token with spaces!"), false);
+
+  assert.equal(parseSignedUrlTtl(undefined), 300);
+  assert.equal(parseSignedUrlTtl(5), 30);
+  assert.equal(parseSignedUrlTtl(99999), 900);
+
+  const uid = "550e8400-e29b-41d4-a716-446655440000";
+  const storagePath = buildUserAttachmentStoragePath(uid, "report\r\n..pdf", "fixed-id");
+  assert.equal(isValidUserStoragePath(storagePath, uid), true);
+  assert.equal(storagePath.startsWith(`${uid}/fixed-id-`), true);
+});
+
+test("Wave A migration is additive, enforces RLS + anon revocation, and adds search/files/duplicate RPCs", () => {
+  const dir = path.dirname(fileURLToPath(import.meta.url));
+  const sql = fs.readFileSync(
+    path.resolve(dir, "../migrations/202612270004_wave_a_services.sql"),
+    "utf8",
+  );
+  assert.equal(/\bdrop\s+table\b/i.test(sql), false);
+  assert.equal(/\bdrop\s+column\b/i.test(sql), false);
+  assert.equal(/\btruncate\b/i.test(sql), false);
+
+  assert.match(sql, /create table if not exists public\.chat_files/i);
+  assert.match(sql, /alter table public\.chat_files enable row level security/i);
+  assert.match(sql, /create index if not exists idx_chats_title_fts/i);
+  assert.match(sql, /create index if not exists idx_messages_content_fts/i);
+  assert.match(sql, /create or replace function public\.search_chats\(/i);
+  assert.match(sql, /create or replace function public\.duplicate_chat\(/i);
+  assert.match(sql, /security invoker/i);
+  assert.match(sql, /revoke all on[\s\S]*from anon/i);
+  assert.match(sql, /revoke all on function public\.handle_new_user\(\) from public, anon, authenticated/i);
+  assert.match(sql, /revoke all on function public\.touch_chat_updated_at\(\) from public, anon, authenticated/i);
 });
