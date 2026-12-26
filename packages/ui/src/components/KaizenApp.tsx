@@ -970,7 +970,12 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
   if (!session) {
     return (
       <>
-        <OfflineBanner visible={isOffline} />
+        <OfflineBanner
+          visible={isOffline}
+          onRetry={() => {
+            setIsOffline(!navigator.onLine);
+          }}
+        />
         <AuthScreen
           mode={backend.mode}
           isDesktop={env.isDesktop}
@@ -1053,7 +1058,12 @@ export const KaizenApp: React.FC<KaizenAppProps> = ({ backend: injectedBackend }
           onOpenSettings={() => setSettingsOpen(true)}
         />
 
-        <OfflineBanner visible={isOffline} />
+        <OfflineBanner
+          visible={isOffline}
+          onRetry={() => {
+            setIsOffline(!navigator.onLine);
+          }}
+        />
 
         {messagesLoading ? (
           <div className="kz-boot" role="status" aria-live="polite">
