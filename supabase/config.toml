@@ -38,6 +38,15 @@ verify_jwt = false
 [functions.delete-account]
 verify_jwt = false
 
+[functions.search]
+verify_jwt = false
+
+[functions.files]
+verify_jwt = false
+
+[functions.sharing]
+verify_jwt = false
+
 [storage]
 enabled = true
 file_size_limit = "50MiB"

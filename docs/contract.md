@@ -153,8 +153,12 @@ All columns nullable or defaulted; all new tables have RLS enabled with `(select
   - `id uuid PK`, `chat_id uuid NOT NULL REFERENCES public.chats(id) ON DELETE CASCADE`, `user_id uuid NOT NULL`, `token text UNIQUE NOT NULL`, `revoked_at timestamptz NULL`, `created_at timestamptz`.
 - **Additive column on `public.messages` & Private Storage (`chat-attachments`):**
   - `public.messages.attachments jsonb NOT NULL DEFAULT '[]'::jsonb` (sanitized attachment metadata).
+  - `public.chat_files` (`id, user_id, chat_id, message_id, bucket_id, storage_path, file_name, mime_type, size_bytes, created_at`) — RLS scoped to `(select auth.uid()) = user_id`, `storage_path` prefix check, and optional `chat_id`/`message_id` ownership check.
   - Private bucket `chat-attachments` (`public = false`, `file_size_limit = 10485760` bytes / 10 MiB, `allowed_mime_types`: `image/png`, `image/jpeg`, `image/webp`, `application/pdf`, `text/plain`, `text/markdown`, `text/csv`, `application/json`).
   - Storage RLS on `storage.objects` scoped to `bucket_id = 'chat-attachments'` and `(storage.foldername(name))[1] = (select auth.uid())::text`.
+- **Wave A Postgres RPCs (RLS-enforced `SECURITY INVOKER`, granted to `authenticated`):**
+  - `public.search_chats(p_query text, p_include_archived boolean, p_limit integer)` — indexed full-text + `ilike` search across `chats.title` and `messages.content` (excluding `deleted_at IS NOT NULL`).
+  - `public.duplicate_chat(p_chat_id uuid)` — clones a non-deleted chat and its completed/stopped messages.
 
 > **Frontend compatibility guarantee:** Until Core deploys the additive v2 migration, `apps/web` queries **only** existing v0.1 columns on `profiles`, `settings`, `chats`, and `messages`. New M3 client affordances (pin, projects, feedback) persist locally per `user.id` and cleanly promote to server sync once confirmed.
 
@@ -226,7 +230,12 @@ All columns nullable or defaulted; all new tables have RLS enabled with `(select
 ### 6.3 `POST /functions/v1/delete-account`
 - Verifies user JWT (`getUser()`), ignores any supplied `userId`, calls `admin.deleteUser(user.id)` (cascades all user data), returns `200 { "deleted": true }`.
 
-### 6.4 Desktop `kaizen://` Deep-Link PKCE Contract
+### 6.4 Wave A Services (`search`, `files`, `sharing`)
+- **`GET | POST /functions/v1/search`** (authenticated, RLS-enforced): searches caller's non-deleted chats & messages via `public.search_chats`. Query `q`/`query` (1–200 chars), optional `includeArchived` (boolean), `limit` (1–50).
+- **`GET | POST /functions/v1/files`** (authenticated, RLS-enforced): manages private `chat-attachments` files and `public.chat_files` metadata (`prepare_upload`, `register`, `sign` with TTL 30–900s, `list`, `delete`).
+- **`GET | POST /functions/v1/sharing`** (authenticated, RLS-enforced): owner share link lifecycle on `public.shared_chats` (`create` with 43-char cryptographic token, `list`, `revoke`, `delete`).
+
+### 6.5 Desktop `kaizen://` Deep-Link PKCE Contract
 - Unchanged from v0.1: `kaizen://auth/callback?code=...&sb_flow_id=...`.
 - `tauri-plugin-single-instance` registered BEFORE `tauri-plugin-deep-link`.
 - System browser opens validated `https:` OAuth URL via `tauri-plugin-opener`.
