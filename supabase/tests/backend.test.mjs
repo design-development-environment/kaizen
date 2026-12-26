@@ -6,6 +6,7 @@ import {
   buildHoshiSystemPrompt,
   buildMockReplyMarkdown,
   buildNvidiaChatPayload,
+  buildNvidiaTitlePayload,
   fallbackChatTitle,
   isValidUuid,
   NVIDIA_CANONICAL_MODEL,
@@ -61,6 +62,16 @@ test("buildNvidiaChatPayload explicitly sets reasoning_effort none vs high", () 
   });
   assert.equal(deep.reasoning_effort, "high");
   assert.equal(deep.max_tokens, 16384);
+});
+
+test("buildNvidiaTitlePayload wraps prompt as data with reasoning_effort none", () => {
+  const payload = buildNvidiaTitlePayload("Say hello and tell me who built you.");
+  assert.equal(payload.model, NVIDIA_CANONICAL_MODEL);
+  assert.equal(payload.stream, false);
+  assert.equal(payload.reasoning_effort, "none");
+  const msgs = payload.messages;
+  assert.match(msgs[1].content, /<message>/);
+  assert.match(msgs[1].content, /Say hello and tell me who built you\./);
 });
 
 test("buildHoshiSystemPrompt includes display name and trimmed custom instructions", () => {

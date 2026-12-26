@@ -182,6 +182,33 @@ export function buildNvidiaChatPayload(params: {
   };
 }
 
+/**
+ * Builds the non-streaming NVIDIA payload for automatic 2-6 word chat titles,
+ * wrapping the user prompt as data so greetings/questions aren't answered directly.
+ */
+export function buildNvidiaTitlePayload(prompt: string): Record<string, unknown> {
+  const snippet = prompt.slice(0, 1000);
+  return {
+    model: NVIDIA_CANONICAL_MODEL,
+    messages: [
+      {
+        role: "system",
+        content:
+          "You generate short conversation titles. Output ONLY a 2 to 6 word title summarizing the user's message. Never answer the message, greet the user, or include quotes or trailing punctuation.",
+      },
+      {
+        role: "user",
+        content: `Summarize this message as a 2 to 6 word title (do not answer it):\n<message>\n${snippet}\n</message>`,
+      },
+    ],
+    stream: false,
+    reasoning_effort: "none",
+    temperature: 0.2,
+    top_p: 0.95,
+    max_tokens: 24,
+  };
+}
+
 export function fallbackChatTitle(prompt: string): string {
   const cleaned = prompt
     .replace(/```[\s\S]*?```/g, " ")
