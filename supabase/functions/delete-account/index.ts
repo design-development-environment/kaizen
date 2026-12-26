@@ -1,5 +1,9 @@
 import { buildCorsHeaders } from "../_shared/cors.ts";
-import { jsonErrorResponse, requireAuthenticatedUser } from "../_shared/auth.ts";
+import {
+  createAllowlistedAdminClient,
+  jsonErrorResponse,
+  requireAuthenticatedUser,
+} from "../_shared/auth.ts";
 import { CHAT_ATTACHMENTS_BUCKET, consumeFixedWindowToken } from "../_shared/hoshi.ts";
 
 interface DeleteAccountRateLimitResult {
@@ -82,13 +86,12 @@ Deno.serve(async (req: Request): Promise<Response> => {
     );
   }
 
-  const { user, adminClient } = authResult.ctx;
+  const { user, userClient } = authResult.ctx;
 
-  // Atomic per-user rate limit (L4) before admin deleteUser
-  const { data: rateData, error: rateError } = await adminClient.rpc(
+  // Atomic per-user rate limit (L4) via JWT-bound RPC (user_id derived from auth.uid())
+  const { data: rateData, error: rateError } = await userClient.rpc(
     "consume_delete_account_rate_limit",
     {
-      p_user_id: user.id,
       p_minute_limit: USER_MINUTE_LIMIT,
     },
   );
@@ -124,20 +127,21 @@ Deno.serve(async (req: Request): Promise<Response> => {
     );
   }
 
-  // Clean up any user-owned attachment objects before deleting the auth user.
+  // Clean up any user-owned attachment objects via RLS-enforced userClient before deleting the auth user.
   try {
-    const { data: listed } = await adminClient.storage
+    const { data: listed } = await userClient.storage
       .from(CHAT_ATTACHMENTS_BUCKET)
       .list(user.id, { limit: 100 });
     if (listed && listed.length > 0) {
       const paths = listed.map((item) => `${user.id}/${item.name}`);
-      await adminClient.storage.from(CHAT_ATTACHMENTS_BUCKET).remove(paths);
+      await userClient.storage.from(CHAT_ATTACHMENTS_BUCKET).remove(paths);
     }
   } catch (cleanupErr) {
     console.warn("Storage cleanup before deleteUser failed:", cleanupErr);
   }
 
   // Always delete ONLY the authenticated caller (ignore any supplied body userId).
+  const adminClient = createAllowlistedAdminClient("delete_user_account");
   const { error } = await adminClient.auth.admin.deleteUser(user.id);
   if (error) {
     console.error("Failed to delete account:", error.message);

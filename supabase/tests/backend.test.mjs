@@ -5,6 +5,12 @@ import path from "node:path";
 import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 
+import {
+  ALLOWED_ADMIN_OPS,
+  assertAllowedAdminOp,
+  isAllowedAdminOp,
+  parseShareToken,
+} from "../functions/_shared/admin-ops.ts";
 import { buildCorsHeaders, parseAllowedOrigins } from "../functions/_shared/cors.ts";
 import {
   buildHoshiSystemPrompt,
@@ -318,4 +324,106 @@ test("fallbackChatTitle and mock reply are deterministic and bounded", () => {
 
   assert.equal(isValidUuid("550e8400-e29b-41d4-a716-446655440000"), true);
   assert.equal(isValidUuid("not-a-uuid"), false);
+});
+
+test("Wave D adminClient allowlist restricts service_role access to explicit ops", () => {
+  assert.deepEqual(
+    [...ALLOWED_ADMIN_OPS],
+    ["delete_user_account", "finalize_assistant_message", "resolve_shared_chat"],
+  );
+  assert.equal(isAllowedAdminOp("delete_user_account"), true);
+  assert.equal(isAllowedAdminOp("finalize_assistant_message"), true);
+  assert.equal(isAllowedAdminOp("resolve_shared_chat"), true);
+  assert.equal(isAllowedAdminOp("read_all_chats"), false);
+  assert.equal(isAllowedAdminOp(""), false);
+  assert.throws(() => assertAllowedAdminOp("arbitrary_sql"), /Disallowed service-role operation/);
+});
+
+test("Wave D parseShareToken validates 16..128 char URL-safe share tokens", () => {
+  const validToken = "share_token_1234567890ABCD";
+  assert.equal(parseShareToken(`  ${validToken}  `), validToken);
+  assert.equal(parseShareToken("a".repeat(16)), "a".repeat(16));
+  assert.equal(parseShareToken("a".repeat(128)), "a".repeat(128));
+  assert.equal(parseShareToken("too-short"), null);
+  assert.equal(parseShareToken("a".repeat(129)), null);
+  assert.equal(parseShareToken("token with spaces 123456"), null);
+  assert.equal(parseShareToken("token\nnewline123456"), null);
+  assert.equal(parseShareToken(null), null);
+});
+
+test("Wave D security migration enforces RLS, service_role-only share resolution, and JWT-bound rate limits", () => {
+  const dir = path.dirname(fileURLToPath(import.meta.url));
+  const sql = fs.readFileSync(
+    path.resolve(dir, "../migrations/202612270003_wave_d_security.sql"),
+    "utf8",
+  );
+  assert.equal(/\bdrop\s+table\b/i.test(sql), false);
+  assert.equal(/\bdrop\s+column\b/i.test(sql), false);
+  assert.equal(/\btruncate\b/i.test(sql), false);
+
+  for (const tbl of [
+    "profiles",
+    "settings",
+    "chats",
+    "messages",
+    "rate_limits",
+    "projects",
+    "message_feedback",
+    "memories",
+    "saved_prompts",
+    "shared_chats",
+  ]) {
+    assert.match(sql, new RegExp(`alter table public\\.${tbl} enable row level security`, "i"));
+  }
+
+  // shared_chats recipient read path: service_role RPC asserting revoked_at IS NULL + chat_id exists
+  assert.match(sql, /create or replace function public\.resolve_shared_chat\(p_token text\)/i);
+  assert.match(sql, /sc\.revoked_at is null/i);
+  assert.match(sql, /sc\.chat_id is not null/i);
+  assert.match(sql, /grant execute on function public\.resolve_shared_chat\(text\) to service_role/i);
+
+  // rate_limits RPCs must derive user_id strictly from auth.uid() (no p_user_id parameter)
+  assert.match(sql, /drop function if exists public\.consume_chat_rate_limit\(uuid, integer, integer\)/i);
+  assert.match(sql, /drop function if exists public\.consume_delete_account_rate_limit\(uuid, integer\)/i);
+  assert.match(sql, /v_user_id uuid := auth\.uid\(\)/i);
+  assert.match(
+    sql,
+    /grant execute on function public\.consume_chat_rate_limit\(integer, integer\) to authenticated/i,
+  );
+  assert.match(
+    sql,
+    /grant execute on function public\.consume_delete_account_rate_limit\(integer\) to authenticated/i,
+  );
+});
+
+test("Wave D Edge Functions prefer userClient and gate service_role behind allowlisted ops", () => {
+  const dir = path.dirname(fileURLToPath(import.meta.url));
+  const authSrc = fs.readFileSync(path.resolve(dir, "../functions/_shared/auth.ts"), "utf8");
+  const chatSrc = fs.readFileSync(path.resolve(dir, "../functions/chat/index.ts"), "utf8");
+  const deleteSrc = fs.readFileSync(
+    path.resolve(dir, "../functions/delete-account/index.ts"),
+    "utf8",
+  );
+  const sharedChatSrc = fs.readFileSync(
+    path.resolve(dir, "../functions/shared-chat/index.ts"),
+    "utf8",
+  );
+
+  // requireAuthenticatedUser must not return adminClient
+  assert.equal(/adminClient\s*:\s*SupabaseClient/.test(authSrc), false);
+  assert.match(authSrc, /export function createAllowlistedAdminClient\(op: AllowedAdminOp\)/);
+
+  // chat & delete-account must call JWT-bound RPCs via userClient without p_user_id
+  assert.match(chatSrc, /userClient\.rpc\(\s*"consume_chat_rate_limit"/);
+  assert.equal(/p_user_id/.test(chatSrc), false);
+  assert.match(chatSrc, /createAllowlistedAdminClient\("finalize_assistant_message"\)/);
+
+  assert.match(deleteSrc, /userClient\.rpc\(\s*"consume_delete_account_rate_limit"/);
+  assert.equal(/p_user_id/.test(deleteSrc), false);
+  assert.match(deleteSrc, /userClient\.storage\s*\n?\s*\.from\(CHAT_ATTACHMENTS_BUCKET\)/);
+  assert.match(deleteSrc, /createAllowlistedAdminClient\("delete_user_account"\)/);
+
+  // shared-chat resolves tokens via allowlisted service_role op
+  assert.match(sharedChatSrc, /createAllowlistedAdminClient\("resolve_shared_chat"\)/);
+  assert.match(sharedChatSrc, /\.rpc\("resolve_shared_chat"/);
 });

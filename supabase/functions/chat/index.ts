@@ -1,5 +1,9 @@
 import { buildCorsHeaders } from "../_shared/cors.ts";
-import { jsonErrorResponse, requireAuthenticatedUser } from "../_shared/auth.ts";
+import {
+  createAllowlistedAdminClient,
+  jsonErrorResponse,
+  requireAuthenticatedUser,
+} from "../_shared/auth.ts";
 import { reportEdgeError } from "../_shared/sentry.ts";
 import {
   buildHoshiSystemPrompt,
@@ -159,7 +163,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
     );
   }
 
-  const { user, userClient, adminClient } = authResult.ctx;
+  const { user, userClient } = authResult.ctx;
 
   // 2. Parse & validate JSON payload
   let body: ChatRequestBody;
@@ -387,7 +391,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
           }
 
           if (resolvedStoragePath) {
-            const { data: signedData, error: signErr } = await adminClient.storage
+            const { data: signedData, error: signErr } = await userClient.storage
               .from(CHAT_ATTACHMENTS_BUCKET)
               .createSignedUrl(resolvedStoragePath, 180);
             if (signErr || !signedData?.signedUrl) {
@@ -472,7 +476,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
         isImageAttachmentMime(meta.mimeType) &&
         isValidUserStoragePath(meta.storagePath, user.id)
       ) {
-        const { data: signedData } = await adminClient.storage
+        const { data: signedData } = await userClient.storage
           .from(CHAT_ATTACHMENTS_BUCKET)
           .createSignedUrl(meta.storagePath, 180);
         if (signedData?.signedUrl) {
@@ -485,11 +489,10 @@ Deno.serve(async (req: Request): Promise<Response> => {
     }
   }
 
-  // 4. Enforce atomic per-user UTC rate limits (10/min, 200/day) only after all validation passes
-  const { data: rateData, error: rateError } = await adminClient.rpc(
+  // 4. Enforce atomic per-user UTC rate limits (10/min, 200/day) via JWT-bound RPC (user_id derived from auth.uid())
+  const { data: rateData, error: rateError } = await userClient.rpc(
     "consume_chat_rate_limit",
     {
-      p_user_id: user.id,
       p_minute_limit: MINUTE_LIMIT,
       p_day_limit: DAY_LIMIT,
     },
@@ -673,14 +676,26 @@ Deno.serve(async (req: Request): Promise<Response> => {
   ) => {
     if (finalized) return;
     finalized = true;
-    await adminClient
+    const payload = {
+      content: accumulatedContent.slice(0, 100_000),
+      status,
+      error_code: errorCode,
+    };
+    const { error: userUpdateErr } = await userClient
       .from("messages")
-      .update({
-        content: accumulatedContent.slice(0, 100_000),
-        status,
-        error_code: errorCode,
-      })
-      .eq("id", assistantMessageId);
+      .update(payload)
+      .eq("id", assistantMessageId)
+      .eq("user_id", user.id);
+
+    // Fallback to allowlisted service_role op only if userClient fails (e.g. JWT expired mid-stream).
+    if (userUpdateErr) {
+      const adminClient = createAllowlistedAdminClient("finalize_assistant_message");
+      await adminClient
+        .from("messages")
+        .update(payload)
+        .eq("id", assistantMessageId)
+        .eq("user_id", user.id);
+    }
   };
 
   const onClientAbort = () => {

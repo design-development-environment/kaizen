@@ -130,7 +130,7 @@ API functions (Edge Functions: chat, delete-account, [v2 additive endpoints])
 - `public.settings` (`user_id, theme, custom_instructions, think_longer_default, sidebar_collapsed, updated_at`) — RLS: own `SELECT` / `INSERT` / `UPDATE`.
 - `public.chats` (`id, user_id, title, title_is_auto, created_at, updated_at`) — RLS: own `SELECT` / `INSERT` / `UPDATE` / `DELETE`.
 - `public.messages` (`id, chat_id, user_id, role, content, think_longer, status, error_code, created_at`) — RLS: own CRUD + `EXISTS` ownership check on `chats`.
-- `public.rate_limits` (`user_id, window_kind, window_start, request_count`) — RLS enabled, zero client policies; server-only via `consume_chat_rate_limit`.
+- `public.rate_limits` (`user_id, window_kind, window_start, request_count`) — RLS enabled, zero client policies; rate-limit RPCs (`consume_chat_rate_limit`, `consume_delete_account_rate_limit`) bind `user_id` strictly to `auth.uid()` from the verified JWT (never from request parameters/body).
 
 ### 5.2 Proposed v2 Additive Schema (for Core `@Skye` to confirm & migrate)
 All columns nullable or defaulted; all new tables have RLS enabled with `(select auth.uid()) = user_id`:
@@ -151,6 +151,7 @@ All columns nullable or defaulted; all new tables have RLS enabled with `(select
   - `id uuid PK`, `user_id uuid NOT NULL`, `title text`, `body text`, `created_at timestamptz`, `updated_at timestamptz`.
 - **New table `public.shared_chats` (Wave D):**
   - `id uuid PK`, `chat_id uuid NOT NULL REFERENCES public.chats(id) ON DELETE CASCADE`, `user_id uuid NOT NULL`, `token text UNIQUE NOT NULL`, `revoked_at timestamptz NULL`, `created_at timestamptz`.
+  - RLS remains strictly owner-only (`(select auth.uid()) = user_id`); recipient share-token resolution runs strictly server-side via `service_role` (`resolve_shared_chat(p_token)` / `shared-chat` Edge Function) asserting `revoked_at IS NULL`, `chat_id` exists, and `deleted_at IS NULL`.
 - **Additive column on `public.messages` & Private Storage (`chat-attachments`):**
   - `public.messages.attachments jsonb NOT NULL DEFAULT '[]'::jsonb` (sanitized attachment metadata).
   - Private bucket `chat-attachments` (`public = false`, `file_size_limit = 10485760` bytes / 10 MiB, `allowed_mime_types`: `image/png`, `image/jpeg`, `image/webp`, `application/pdf`, `text/plain`, `text/markdown`, `text/csv`, `application/json`).
@@ -165,6 +166,7 @@ All columns nullable or defaulted; all new tables have RLS enabled with `(select
 ### 6.1 Auth & CORS (All Endpoints)
 - Require `Authorization: Bearer <access_token>` verified server-side via `supabase.auth.getUser(token)`.
 - Missing, expired, or revoked token → `401 UNAUTHORIZED`.
+- `requireAuthenticatedUser` returns an RLS-enforced `userClient` only; `service_role` access is restricted to explicitly allowlisted operations (`delete_user_account`, `finalize_assistant_message`, `resolve_shared_chat`).
 - Allowed origins echoed explicitly (`WEB_APP_URL`, `http://localhost:5173`, `http://127.0.0.1:5173`, `tauri://localhost`, `http://tauri.localhost`, `https://tauri.localhost`). Never `*` with credentials.
 
 ### 6.2 `POST /functions/v1/chat`
@@ -224,9 +226,13 @@ All columns nullable or defaulted; all new tables have RLS enabled with `(select
 | `500` | `INTERNAL_ERROR` | "Something went wrong on our side. Please try again." |
 
 ### 6.3 `POST /functions/v1/delete-account`
-- Verifies user JWT (`getUser()`), ignores any supplied `userId`, calls `admin.deleteUser(user.id)` (cascades all user data), returns `200 { "deleted": true }`.
+- Verifies user JWT (`getUser()`), ignores any supplied `userId`, enforces per-user rate limit via JWT-bound RPC, cleans up user-owned storage via `userClient`, and calls allowlisted `delete_user_account` (`admin.deleteUser(user.id)`), returning `200 { "deleted": true }`.
 
-### 6.4 Desktop `kaizen://` Deep-Link PKCE Contract
+### 6.4 `GET | POST /functions/v1/shared-chat` (Wave D)
+- Accepts `?token=<share_token>` (`GET`) or `{ token }` (`POST`), validates token format (`16..128` URL-safe chars), and resolves via allowlisted `resolve_shared_chat` (`service_role` RPC) asserting `revoked_at IS NULL`, `chat_id` exists, and `deleted_at IS NULL`.
+- Returns `200 { chat, messages }` with `Cache-Control: no-store` (omitting owner `user_id`, token, and internal storage paths) or `404 CHAT_NOT_FOUND` if missing/revoked.
+
+### 6.5 Desktop `kaizen://` Deep-Link PKCE Contract
 - Unchanged from v0.1: `kaizen://auth/callback?code=...&sb_flow_id=...`.
 - `tauri-plugin-single-instance` registered BEFORE `tauri-plugin-deep-link`.
 - System browser opens validated `https:` OAuth URL via `tauri-plugin-opener`.

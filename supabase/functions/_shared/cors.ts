@@ -22,12 +22,13 @@ export function parseAllowedOrigins(webAppUrlEnv?: string | null): Set<string> {
 export function buildCorsHeaders(
   origin: string | null,
   webAppUrlEnv?: string | null,
+  allowedMethods = "POST, OPTIONS",
 ): Record<string, string> {
   const allowed = parseAllowedOrigins(webAppUrlEnv);
   const normalizedOrigin = origin ? origin.trim().replace(/\/+$/, "") : "";
   const headers: Record<string, string> = {
     "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-    "Access-Control-Allow-Methods": "POST, OPTIONS",
+    "Access-Control-Allow-Methods": allowedMethods,
     "Access-Control-Expose-Headers": EXPOSED_HEADERS,
     Vary: "Origin",
   };

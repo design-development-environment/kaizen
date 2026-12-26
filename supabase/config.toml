@@ -38,6 +38,10 @@ verify_jwt = false
 [functions.delete-account]
 verify_jwt = false
 
+[functions.shared-chat]
+# Share tokens are verified server-side via service_role RPC (revoked_at IS NULL + chat_id exists).
+verify_jwt = false
+
 [storage]
 enabled = true
 file_size_limit = "50MiB"
