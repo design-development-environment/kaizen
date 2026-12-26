@@ -11,6 +11,9 @@ on:
         required: true
         default: "v0.1.0"
 
+permissions:
+  contents: write
+
 jobs:
   build-desktop:
     strategy:
@@ -81,7 +84,12 @@ jobs:
               for (const e of fs.readdirSync(d, { withFileTypes: true })) {
                 const p = path.join(d, e.name);
                 if (e.isDirectory()) walk(p);
-                else if (e.name.endsWith(ext)) out.push(p);
+                else if (
+                  p.split(path.sep).includes("bundle") &&
+                  (ext === ".exe" ? e.name.endsWith("x64-setup.exe") : e.name.endsWith(ext))
+                ) {
+                  out.push(p);
+                }
               }
             };
             walk("apps/desktop/src-tauri/target");
@@ -127,13 +135,19 @@ jobs:
 
       - name: Create or update GitHub pre-release
         env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || (startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v0.1.0') }}
         run: |
+          EXE_FILE="$(ls release-assets/*x64-setup.exe | head -n 1)"
+          DMG_FILE="$(ls release-assets/*.dmg | head -n 1)"
+          if [ -z "$EXE_FILE" ] || [ -z "$DMG_FILE" ]; then
+            echo "ERROR: Missing installer file(s): EXE=$EXE_FILE DMG=$DMG_FILE"
+            exit 1
+          fi
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-assets/* --repo "${{ github.repository }}" --clobber
+            gh release upload "$TAG" "$EXE_FILE" "$DMG_FILE" --repo "${{ github.repository }}" --clobber
           else
-            gh release create "$TAG" release-assets/* \
+            gh release create "$TAG" "$EXE_FILE" "$DMG_FILE" \
               --repo "${{ github.repository }}" \
               --prerelease \
               --target "${{ github.sha }}" \
